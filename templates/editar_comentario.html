@@ -1,0 +1,5 @@
+{% extends 'base.html' %}
+{% block title %}GameHub | Editar comentario{% endblock %}
+{% block content %}
+<section class="form-page"><a class="back-link" href="{{ url_for('comunidad') }}#post-{{ post._id }}">← Volver al comentario</a><div class="panel"><div class="eyebrow">COMUNIDAD</div><h1>Editar comentario</h1><form method="post" class="form-stack"><label>Comentario<textarea name="contenido" maxlength="600" rows="4" required>{{ comentario.contenido }}</textarea></label><div class="form-buttons"><button class="button primary" type="submit">Guardar cambios</button><a class="button secondary" href="{{ url_for('comunidad') }}#post-{{ post._id }}">Cancelar</a></div></form></div></section>
+{% endblock %}

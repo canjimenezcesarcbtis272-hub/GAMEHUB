@@ -1,0 +1,63 @@
+{% extends 'base.html' %}
+
+{% block title %}GameHub | Iniciar sesión{% endblock %}
+
+{% block content %}
+<section class="auth-wrap">
+    <div class="auth-card">
+
+        <div class="brand large">🎮 GAME<span>HUB</span></div>
+
+        <div class="eyebrow">QUÉ BUENO TENERTE DE VUELTA</div>
+
+        <h1>Iniciar sesión</h1>
+
+        <p>Entra a tu cuenta para guardar juegos y participar.</p>
+
+        <!-- Aquí se muestran los mensajes de Flask -->
+        {% with mensajes = get_flashed_messages(with_categories=true) %}
+            {% for categoria, mensaje in mensajes %}
+                <div class="auth-alert {{ categoria }}" role="alert">
+                    <span class="auth-alert-icon">⚠️</span>
+                    <span>{{ mensaje }}</span>
+                </div>
+            {% endfor %}
+        {% endwith %}
+
+        <!-- Formulario de inicio de sesión -->
+        <form method="post" class="form-stack">
+
+            <label>
+                Correo electrónico
+                <input
+                    type="email"
+                    name="correo"
+                    autocomplete="email"
+                    required
+                >
+            </label>
+
+            <label>
+                Contraseña
+                <input
+                    type="password"
+                    name="password"
+                    autocomplete="current-password"
+                    required
+                >
+            </label>
+
+            <button class="button primary full" type="submit">
+                Entrar a GameHub →
+            </button>
+
+        </form>
+
+        <p class="auth-switch">
+            ¿No tienes cuenta?
+            <a href="{{ url_for('registro') }}">Crear una</a>
+        </p>
+
+    </div>
+</section>
+{% endblock %}

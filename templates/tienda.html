@@ -1,0 +1,6 @@
+{% extends 'base.html' %}
+{% block title %}GameHub | Tienda{% endblock %}
+{% block content %}
+<section class="page-intro"><div class="eyebrow">EQUIPAMIENTO GAMER</div><h1>Tienda <span>GameHub</span></h1><p>Agrega accesorios de demostración a tu carrito. No se realizan pagos reales.</p></section>
+<div class="game-grid">{% for producto in productos %}<article class="game-card"><div class="game-art"><span class="art-symbol">🛒</span><span class="art-label">GAMEHUB STORE</span></div><div class="game-info"><div class="card-meta"><span>{{ producto.categoria }}</span><span class="status">Disponible</span></div><h3>{{ producto.nombre }}</h3><p class="muted">{{ producto.descripcion }}</p><p class="price">${{ '%.2f'|format(producto.precio) }} MXN</p><form method="post" action="{{ url_for('agregar_carrito', id=producto._id) }}"><button class="button primary" type="submit">＋ Agregar al carrito</button></form></div></article>{% else %}<p>Aún no hay productos disponibles.</p>{% endfor %}</div>
+{% endblock %}

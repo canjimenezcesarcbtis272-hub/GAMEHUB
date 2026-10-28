@@ -1,0 +1,5 @@
+{% extends 'base.html' %}
+{% block title %}GameHub | Editar publicación{% endblock %}
+{% block content %}
+<section class="form-page"><a class="back-link" href="{{ url_for('comunidad') }}">← Volver a la comunidad</a><div class="panel"><div class="eyebrow">COMUNIDAD</div><h1>Editar publicación</h1><form method="post" enctype="multipart/form-data" class="form-stack"><label>Texto<textarea name="contenido" maxlength="1000" rows="5">{{ post.contenido }}</textarea></label><label>Visibilidad<select name="visibilidad"><option {% if post.visibilidad == 'Público' %}selected{% endif %}>Público</option><option {% if post.visibilidad == 'Privado' %}selected{% endif %}>Privado</option></select></label><label>Reemplazar adjunto (opcional)<input type="file" name="adjunto" accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.doc,.docx,.txt,.ppt,.pptx,.mp3"></label><small>Si no seleccionas un archivo nuevo, se conserva el adjunto actual.</small><div class="form-buttons"><button class="button primary" type="submit">Guardar cambios</button><a class="button secondary" href="{{ url_for('comunidad') }}">Cancelar</a></div></form></div></section>
+{% endblock %}
