@@ -1,3 +1,4 @@
+#imports necesarios para el funcionamiento de la app
 import os
 from dotenv import load_dotenv
 import base64
