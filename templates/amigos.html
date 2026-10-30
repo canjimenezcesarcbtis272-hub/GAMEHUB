@@ -1,0 +1,127 @@
+{% extends 'base.html' %}
+{% block title %}GameHub | Amigos{% endblock %}
+{% block content %}
+<section class="page-intro">
+  <div class="eyebrow">TU COMUNIDAD</div>
+  <h1>Mis <span>amigos</span></h1>
+  <p>Encuentra jugadores, conecta con ellos y administra tus solicitudes.</p>
+</section>
+
+<section class="friends-page">
+  <div class="panel friends-search-panel">
+    <h2>Buscar jugadores</h2>
+    <form method="get" action="{{ url_for('amigos') }}" class="search-bar friends-search">
+      <input type="search" name="q" value="{{ termino }}" placeholder="Escribe un nombre de usuario" maxlength="40">
+      <button class="button primary" type="submit">Buscar</button>
+    </form>
+    {% if termino %}
+      <div class="friends-list">
+        {% for persona in resultados %}
+          <article class="friend-item">
+            <div class="friend-person">
+              {% if persona.get('foto_perfil') %}
+                <img class="friend-avatar" src="{{ persona.foto_perfil }}" alt="">
+              {% else %}
+                <div class="friend-avatar friend-avatar-letter">{{ persona.nombre[:1]|upper }}</div>
+              {% endif %}
+              <div>
+                <strong>{{ persona.nombre }}</strong>
+                <small>{{ persona.get('descripcion', 'Jugador de GameHub') }}</small>
+              </div>
+            </div>
+            {% if persona._id|string in ids_amigos %}
+              <span class="status">Ya son amigos</span>
+            {% elif persona._id|string in ids_solicitudes_enviadas %}
+              <span class="muted">Solicitud enviada</span>
+            {% elif persona._id|string in ids_solicitudes_recibidas %}
+              <span class="muted">Tiene una solicitud para ti</span>
+            {% else %}
+              <form method="post" action="{{ url_for('amigos') }}">
+                <input type="hidden" name="usuario_id" value="{{ persona._id }}">
+                <input type="hidden" name="accion" value="enviar">
+                <button class="button primary tiny" type="submit">Agregar</button>
+              </form>
+            {% endif %}
+          </article>
+        {% else %}
+          <p class="muted">No encontramos usuarios con ese nombre.</p>
+        {% endfor %}
+      </div>
+    {% endif %}
+  </div>
+
+  <div class="friends-columns">
+    <section class="panel">
+      <h2>Solicitudes recibidas <span class="friends-count">{{ recibidas|length }}</span></h2>
+      <div class="friends-list">
+        {% for solicitud in recibidas %}
+          {% if solicitud.emisor %}
+            <article class="friend-item">
+              <div class="friend-person">
+                {% if solicitud.emisor.get('foto_perfil') %}
+                  <img class="friend-avatar" src="{{ solicitud.emisor.foto_perfil }}" alt="">
+                {% else %}
+                  <div class="friend-avatar friend-avatar-letter">{{ solicitud.emisor.nombre[:1]|upper }}</div>
+                {% endif %}
+                <strong>{{ solicitud.emisor.nombre }}</strong>
+              </div>
+              <div class="friend-actions">
+                <form method="post">
+                  <input type="hidden" name="accion" value="aceptar">
+                  <input type="hidden" name="usuario_id" value="{{ solicitud.emisor_id }}">
+                  <input type="hidden" name="solicitud_id" value="{{ solicitud._id }}">
+                  <button class="button primary tiny" type="submit">Aceptar</button>
+                </form>
+                <form method="post">
+                  <input type="hidden" name="accion" value="rechazar">
+                  <input type="hidden" name="usuario_id" value="{{ solicitud.emisor_id }}">
+                  <input type="hidden" name="solicitud_id" value="{{ solicitud._id }}">
+                  <button class="button danger tiny" type="submit">Rechazar</button>
+                </form>
+              </div>
+            </article>
+          {% endif %}
+        {% else %}
+          <p class="muted">No tienes solicitudes pendientes.</p>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Solicitudes enviadas</h2>
+      <div class="friends-list">
+        {% for solicitud in enviadas %}
+          {% if solicitud.receptor %}
+            <article class="friend-item">
+              <div class="friend-person"><strong>{{ solicitud.receptor.nombre }}</strong></div>
+              <span class="muted">Pendiente</span>
+            </article>
+          {% endif %}
+        {% else %}
+          <p class="muted">No has enviado solicitudes.</p>
+        {% endfor %}
+      </div>
+    </section>
+  </div>
+
+  <section class="panel friends-list-panel">
+    <h2>Mi lista de amigos <span class="friends-count">{{ lista_amigos|length }}</span></h2>
+    <div class="friends-list">
+      {% for persona in lista_amigos %}
+        <article class="friend-item">
+          <div class="friend-person">
+            {% if persona.get('foto_perfil') %}
+              <img class="friend-avatar" src="{{ persona.foto_perfil }}" alt="">
+            {% else %}
+              <div class="friend-avatar friend-avatar-letter">{{ persona.nombre[:1]|upper }}</div>
+            {% endif %}
+            <strong>{{ persona.nombre }}</strong>
+          </div>
+        </article>
+      {% else %}
+        <p class="muted">Todavía no tienes amigos. Busca jugadores para comenzar.</p>
+      {% endfor %}
+    </div>
+  </section>
+</section>
+{% endblock %}

@@ -79,3 +79,22 @@
 .chat-bubble.mine { align-self:flex-end; background:rgba(115,86,225,.3); }
 .chat-compose { display:flex; gap:10px; padding:14px; border-top:1px solid rgba(150,150,180,.2); }
 @media(max-width:700px) { .game-detail,.messages-layout { grid-template-columns:1fr; } .points-panel { align-items:flex-start; flex-direction:column; } .game-cover img { height:150px; } }
+
+
+/* Estilos para la sección de amigos */
+.friends-page { display: grid; gap: 22px; margin-bottom: 60px; }
+.friends-search-panel h2, .friends-columns h2, .friends-list-panel h2 { margin: 0 0 18px; font-size: 1.15rem; }
+.friends-search { max-width: 720px; }
+.friends-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
+.friends-list { display: grid; gap: 12px; }
+.friend-item { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.friend-item:last-child { border-bottom: 0; }
+.friend-person { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.friend-person > div:last-child { display: grid; gap: 4px; min-width: 0; }
+.friend-person small { color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
+.friend-avatar { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; flex: 0 0 42px; }
+.friend-avatar-letter { display: grid; place-items: center; background: linear-gradient(135deg, var(--blue), var(--purple)); font-weight: 800; }
+.friend-actions { display: flex; gap: 7px; flex-wrap: wrap; }
+.friend-actions form { margin: 0; }
+.friends-count { display: inline-grid; place-items: center; min-width: 24px; height: 24px; margin-left: 5px; padding: 0 7px; border-radius: 20px; background: #00d5ff18; color: var(--cyan); font-size: .75rem; }
+@media (max-width: 700px) { .friends-columns { grid-template-columns: 1fr; } .friend-item { align-items: flex-start; flex-direction: column; } .friend-actions { width: 100%; } }

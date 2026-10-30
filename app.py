@@ -1,5 +1,6 @@
 #imports necesarios para el funcionamiento de la app
 import os
+import re
 from dotenv import load_dotenv
 import base64
 from datetime import datetime
@@ -16,7 +17,8 @@ load_dotenv()
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "clave-local-gamehub-cambiar-en-produccion")
-app.config["MAX_CONTENT_LENGTH"] = 3 * 1024 * 1024
+# Permite solicitudes de hasta 7 MB para adjuntar archivos de hasta 5 MB.
+app.config["MAX_CONTENT_LENGTH"] = 7 * 1024 * 1024
 
 MONGO_URI = os.environ.get("MONGO_URI")
 MONGO_DB = os.environ.get("MONGO_DB", "gamehub_db")
@@ -30,6 +32,7 @@ videojuegos = base_datos["videojuegos"]
 usuarios = base_datos["usuarios"]
 publicaciones = base_datos["publicaciones"]
 productos_tienda = base_datos["productos_tienda"]
+solicitudes_amistad = base_datos["solicitudes_amistad"]
 
 ESTADOS = ["Disponible", "En desarrollo"]
 
@@ -84,25 +87,52 @@ def guardar_adjunto(archivo):
     """Valida un archivo y lo prepara para guardarlo en MongoDB."""
     if not archivo or not archivo.filename:
         return None
+
     nombre = secure_filename(archivo.filename)
     extension = os.path.splitext(nombre)[1].lower()
+
+    # Tipos de archivos permitidos para publicaciones y comentarios.
     tipos_permitidos = {
-        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-        ".gif": "image/gif", ".webp": "image/webp", ".pdf": "application/pdf",
+        # Imágenes
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".gif": "image/gif",
+        ".webp": "image/webp",
+
+        # Documentos
+        ".pdf": "application/pdf",
         ".doc": "application/msword",
         ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        ".txt": "text/plain", ".ppt": "application/vnd.ms-powerpoint",
+        ".txt": "text/plain",
+        ".ppt": "application/vnd.ms-powerpoint",
         ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        ".mp3": "audio/mpeg"
+
+        # Audio y video
+        ".mp3": "audio/mpeg",
+        ".mp4": "video/mp4",
+        ".webm": "video/webm",
+        ".mov": "video/quicktime"
     }
+
     if extension not in tipos_permitidos:
-        raise ValueError("Tipo de archivo no permitido. Usa imágenes, PDF, documentos de Office, TXT o MP3.")
-    contenido = archivo.read(2 * 1024 * 1024 + 1)
+        raise ValueError(
+            "Tipo de archivo no permitido. Usa imágenes, documentos, MP3 o videos MP4, WEBM y MOV."
+        )
+
+    # Lee como máximo 5 MB más un byte para detectar archivos grandes.
+    tamano_maximo = 5 * 1024 * 1024
+    contenido = archivo.read(tamano_maximo + 1)
+
     if not contenido:
         raise ValueError("El archivo está vacío.")
-    if len(contenido) > 2 * 1024 * 1024:
-        raise ValueError("El archivo no puede pesar más de 2 MB.")
+
+    if len(contenido) > tamano_maximo:
+        raise ValueError("El archivo no puede pesar más de 5 MB.")
+
     mime = tipos_permitidos[extension]
+
+    # Convierte el archivo a Base64 para guardarlo en MongoDB.
     return {
         "nombre": nombre,
         "tipo": mime,
@@ -625,6 +655,97 @@ def logros():
     return render_template("logros.html", cuenta=usuario, recompensas=recompensas)
 
 
+# Buscar usuarios y administrar solicitudes de amistad
+@app.route("/amigos", methods=["GET", "POST"])
+@login_requerido
+def amigos():
+    actual = usuarios.find_one({"_id": ObjectId(session["usuario_id"])})
+    actual_id = str(actual["_id"])
+
+    if request.method == "POST":
+        accion = request.form.get("accion", "")
+        otro_id = request.form.get("usuario_id", "")
+
+        if not ObjectId.is_valid(otro_id) or otro_id == actual_id:
+            flash("No se pudo completar la solicitud.", "error")
+            return redirect(url_for("amigos"))
+
+        otro = usuarios.find_one({"_id": ObjectId(otro_id)})
+        if not otro:
+            flash("Ese usuario ya no existe.", "error")
+            return redirect(url_for("amigos"))
+
+        mis_amigos = actual.get("amigos", [])
+
+        if accion == "enviar":
+            if otro_id in mis_amigos:
+                flash("Ya son amigos.", "info")
+            elif solicitudes_amistad.find_one({"emisor_id": actual_id, "receptor_id": otro_id}):
+                flash("Ya enviaste una solicitud a este usuario.", "info")
+            elif solicitudes_amistad.find_one({"emisor_id": otro_id, "receptor_id": actual_id}):
+                flash("Este usuario ya te envió una solicitud. Puedes aceptarla abajo.", "info")
+            else:
+                solicitudes_amistad.insert_one({
+                    "emisor_id": actual_id,
+                    "receptor_id": otro_id,
+                    "estado": "pendiente",
+                    "fecha": datetime.utcnow()
+                })
+                flash("Solicitud de amistad enviada.", "success")
+
+        elif accion in ["aceptar", "rechazar"]:
+            solicitud_id = request.form.get("solicitud_id", "")
+            solicitud = solicitudes_amistad.find_one({"_id": ObjectId(solicitud_id)}) if ObjectId.is_valid(solicitud_id) else None
+
+            if not solicitud or solicitud.get("receptor_id") != actual_id or solicitud.get("emisor_id") != otro_id:
+                flash("La solicitud ya no está disponible.", "error")
+            elif accion == "aceptar":
+                usuarios.update_one({"_id": actual["_id"]}, {"$addToSet": {"amigos": otro_id}})
+                usuarios.update_one({"_id": otro["_id"]}, {"$addToSet": {"amigos": actual_id}})
+                solicitudes_amistad.delete_one({"_id": solicitud["_id"]})
+                flash("Ahora son amigos.", "success")
+            else:
+                solicitudes_amistad.delete_one({"_id": solicitud["_id"]})
+                flash("Solicitud rechazada.", "info")
+
+        return redirect(url_for("amigos"))
+
+    termino = request.args.get("q", "").strip()[:40]
+    resultados = []
+    if termino:
+        patron = re.escape(termino)
+        resultados = list(usuarios.find({
+            "nombre": {"$regex": patron, "$options": "i"},
+            "_id": {"$ne": actual["_id"]}
+        }, {"nombre": 1, "foto_perfil": 1, "descripcion": 1}).limit(20))
+
+    ids_amigos = actual.get("amigos", [])
+    ids_amigos_obj = [ObjectId(x) for x in ids_amigos if ObjectId.is_valid(x)]
+    lista_amigos = list(usuarios.find({"_id": {"$in": ids_amigos_obj}}, {"nombre": 1, "foto_perfil": 1}))
+
+    recibidas = list(solicitudes_amistad.find({"receptor_id": actual_id, "estado": "pendiente"}).sort("fecha", DESCENDING))
+    for solicitud in recibidas:
+        solicitud["emisor"] = usuarios.find_one({"_id": ObjectId(solicitud["emisor_id"])}, {"nombre": 1, "foto_perfil": 1})
+
+    enviadas = list(solicitudes_amistad.find({"emisor_id": actual_id, "estado": "pendiente"}).sort("fecha", DESCENDING))
+    for solicitud in enviadas:
+        solicitud["receptor"] = usuarios.find_one({"_id": ObjectId(solicitud["receptor_id"])}, {"nombre": 1, "foto_perfil": 1})
+
+    ids_solicitudes_enviadas = [solicitud["receptor_id"] for solicitud in enviadas]
+    ids_solicitudes_recibidas = [solicitud["emisor_id"] for solicitud in recibidas]
+    return render_template(
+        "amigos.html",
+        termino=termino,
+        resultados=resultados,
+        lista_amigos=lista_amigos,
+        recibidas=recibidas,
+        enviadas=enviadas,
+        ids_amigos=ids_amigos,
+        ids_solicitudes_enviadas=ids_solicitudes_enviadas,
+        ids_solicitudes_recibidas=ids_solicitudes_recibidas
+    )
+
+
 # Lista de amigos de demostración y conversaciones guardadas
 # Lista de amigos y acceso a mensajes privados
 @app.route("/mensajes", methods=["GET", "POST"])
@@ -633,13 +754,7 @@ def mensajes():
     usuario = usuarios.find_one({"_id": ObjectId(session["usuario_id"])})
     if request.method == "POST":
         nombre = request.form.get("amigo", "").strip()
-        amigo = usuarios.find_one({"nombre": nombre, "_id": {"$ne": usuario["_id"]}}, {"password": 0})
-        if amigo:
-            usuarios.update_one({"_id": usuario["_id"]}, {"$addToSet": {"amigos": str(amigo["_id"])}})
-            flash("Amigo agregado.", "success")
-        else:
-            flash("No se encontró otro usuario con ese nombre.", "error")
-        return redirect(url_for("mensajes"))
+        return redirect(url_for("amigos", q=nombre))
     amigos = []
     for amigo_id in usuario.get("amigos", []):
         if ObjectId.is_valid(amigo_id):
