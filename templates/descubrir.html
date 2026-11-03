@@ -1,0 +1,7 @@
+{% extends 'base.html' %}
+{% block title %}GameHub | Descubrir{% endblock %}
+{% block content %}
+<section class="page-intro"><div class="eyebrow">COMUNIDAD GAMEHUB</div><h1>Descubre <span>jugadores</span></h1><p>Encuentra personas, conoce sus perfiles y conecta con otros jugadores.</p></section>
+<form class="search-bar" method="get"><input type="search" name="q" value="{{ termino }}" placeholder="Buscar por nombre" maxlength="40"><button class="button primary">Buscar</button></form>
+<section class="discover-grid">{% for persona in personas %}<article class="panel discover-card">{% if persona.get('foto_perfil') %}<img class="discover-avatar" src="{{ persona.foto_perfil }}" alt="Foto de {{ persona.nombre }}">{% else %}<div class="discover-avatar discover-letter">{{ persona.nombre[:1]|upper }}</div>{% endif %}<h2>{{ persona.nombre }}</h2><p class="muted">{{ persona.get('descripcion') or 'Jugador de GAMEHUB' }}</p><a class="button secondary" href="{{ url_for('perfil_publico', usuario_id=persona._id) }}">Ver perfil</a></article>{% else %}<div class="empty-state"><p>No encontramos jugadores con ese nombre.</p></div>{% endfor %}</section>
+{% endblock %}

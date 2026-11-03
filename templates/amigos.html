@@ -1,127 +1,191 @@
 {% extends 'base.html' %}
 {% block title %}GameHub | Amigos{% endblock %}
-{% block content %}
-<section class="page-intro">
-  <div class="eyebrow">TU COMUNIDAD</div>
-  <h1>Mis <span>amigos</span></h1>
-  <p>Encuentra jugadores, conecta con ellos y administra tus solicitudes.</p>
-</section>
 
-<section class="friends-page">
-  <div class="panel friends-search-panel">
-    <h2>Buscar jugadores</h2>
-    <form method="get" action="{{ url_for('amigos') }}" class="search-bar friends-search">
-      <input type="search" name="q" value="{{ termino }}" placeholder="Escribe un nombre de usuario" maxlength="40">
-      <button class="button primary" type="submit">Buscar</button>
-    </form>
-    {% if termino %}
-      <div class="friends-list">
-        {% for persona in resultados %}
-          <article class="friend-item">
-            <div class="friend-person">
-              {% if persona.get('foto_perfil') %}
-                <img class="friend-avatar" src="{{ persona.foto_perfil }}" alt="">
-              {% else %}
-                <div class="friend-avatar friend-avatar-letter">{{ persona.nombre[:1]|upper }}</div>
-              {% endif %}
-              <div>
-                <strong>{{ persona.nombre }}</strong>
-                <small>{{ persona.get('descripcion', 'Jugador de GameHub') }}</small>
-              </div>
-            </div>
-            {% if persona._id|string in ids_amigos %}
-              <span class="status">Ya son amigos</span>
-            {% elif persona._id|string in ids_solicitudes_enviadas %}
-              <span class="muted">Solicitud enviada</span>
-            {% elif persona._id|string in ids_solicitudes_recibidas %}
-              <span class="muted">Tiene una solicitud para ti</span>
-            {% else %}
-              <form method="post" action="{{ url_for('amigos') }}">
+{% macro avatar(persona, size='') %}
+  {% if persona.get('foto_perfil') %}
+    <img class="gh-avatar {{ size }}" src="{{ persona.foto_perfil }}" alt="Foto de {{ persona.nombre }}">
+  {% else %}
+    <span class="gh-avatar gh-avatar-letter {{ size }}" aria-label="Avatar de {{ persona.nombre }}">{{ persona.nombre[:1]|upper }}</span>
+  {% endif %}
+{% endmacro %}
+
+{% macro profile_tile(persona, state='suggestion', current_view='inicio') %}
+  {% set persona_id = persona._id|string %}
+  <article class="gh-profile-tile {% if state == 'suggestion' %}gh-profile-tile-suggestion{% endif %}">
+    <a class="gh-avatar-link" href="{{ url_for('perfil_publico', usuario_id=persona._id) }}" aria-label="Abrir perfil de {{ persona.nombre }}">
+      {{ avatar(persona) }}
+    </a>
+    <div class="gh-profile-info">
+      <div class="gh-preview-wrap">
+        <button class="gh-profile-name" type="button" data-profile-preview-toggle aria-expanded="false">{{ persona.nombre }}</button>
+        <div class="gh-profile-preview" role="dialog" aria-label="Vista rápida de {{ persona.nombre }}">
+          <div class="gh-preview-heading">
+            <a href="{{ url_for('perfil_publico', usuario_id=persona._id) }}">{{ avatar(persona, 'gh-avatar-preview') }}</a>
+            <div><strong>{{ persona.nombre }}</strong><small>Jugador de GAMEHUB</small></div>
+          </div>
+          <p>{{ persona.get('descripcion') or 'Este jugador todavía no ha agregado una descripción.' }}</p>
+          <small class="gh-mutual-count">{{ persona.get('amigos_mutuos', 0) }} amigo(s) en común</small>
+          <div class="gh-preview-actions">
+            <a class="button secondary tiny" href="{{ url_for('perfil_publico', usuario_id=persona._id) }}">Ver perfil</a>
+            {% if state == 'friend' %}
+              <a class="button primary tiny" href="{{ url_for('conversacion', amigo_id=persona._id) }}">Enviar mensaje</a>
+              <form method="post" action="{{ url_for('amigos', vista=current_view) }}" data-confirm="¿Eliminar a {{ persona.nombre }} de tu lista de amigos?">
+                <input type="hidden" name="usuario_id" value="{{ persona._id }}">
+                <input type="hidden" name="accion" value="eliminar">
+                <input type="hidden" name="vista" value="{{ current_view }}">
+                <button class="button danger tiny" type="submit">Eliminar</button>
+              </form>
+            {% elif state == 'suggestion' %}
+              <form method="post" action="{{ url_for('amigos', vista=current_view) }}">
                 <input type="hidden" name="usuario_id" value="{{ persona._id }}">
                 <input type="hidden" name="accion" value="enviar">
-                <button class="button primary tiny" type="submit">Agregar</button>
+                <input type="hidden" name="vista" value="{{ current_view }}">
+                <button class="button primary tiny" type="submit">Agregar amigo</button>
               </form>
+            {% elif state == 'sent' %}
+              <span class="gh-inline-status">Solicitud enviada</span>
+            {% elif state == 'received' %}
+              <span class="gh-inline-status">Solicitud pendiente</span>
             {% endif %}
-          </article>
+          </div>
+        </div>
+      </div>
+      <small class="gh-profile-description">{{ persona.get('descripcion') or 'Jugador de GAMEHUB' }}</small>
+      <small class="gh-mutual-count">{{ persona.get('amigos_mutuos', 0) }} amigo(s) en común</small>
+    </div>
+    <div class="gh-profile-actions">
+      {% if state == 'friend' %}
+        <a class="button secondary tiny" href="{{ url_for('conversacion', amigo_id=persona._id) }}">Mensaje</a>
+        <form method="post" action="{{ url_for('amigos', vista=current_view) }}" data-confirm="¿Eliminar a {{ persona.nombre }} de tu lista de amigos?">
+          <input type="hidden" name="usuario_id" value="{{ persona._id }}">
+          <input type="hidden" name="accion" value="eliminar">
+          <input type="hidden" name="vista" value="{{ current_view }}">
+          <button class="button danger tiny" type="submit">Eliminar</button>
+        </form>
+      {% elif state == 'suggestion' %}
+        <form method="post" action="{{ url_for('amigos', vista=current_view) }}">
+          <input type="hidden" name="usuario_id" value="{{ persona._id }}">
+          <input type="hidden" name="accion" value="enviar">
+          <input type="hidden" name="vista" value="{{ current_view }}">
+          <button class="button primary tiny" type="submit">Agregar</button>
+        </form>
+      {% elif state == 'sent' %}
+        <span class="gh-inline-status">Enviada</span>
+      {% elif state == 'received' %}
+        <span class="gh-inline-status">Pendiente</span>
+      {% endif %}
+    </div>
+  </article>
+{% endmacro %}
+
+{% block content %}
+<section class="page-intro gh-friends-intro">
+  <div class="eyebrow">TU COMUNIDAD</div>
+  <h1>Amigos <span>GAMEHUB</span></h1>
+  <p>Encuentra jugadores, administra tus solicitudes y conecta con tu comunidad.</p>
+</section>
+
+<section class="gh-friends-layout">
+  <aside class="gh-friends-sidebar" aria-label="Navegación de amigos">
+    <div class="gh-sidebar-title">AMIGOS</div>
+    <a class="gh-friends-nav {% if vista == 'inicio' %}active{% endif %}" href="{{ url_for('amigos') }}"><span>⌂</span> Inicio</a>
+    <a class="gh-friends-nav {% if vista == 'solicitudes' %}active{% endif %}" href="{{ url_for('amigos', vista='solicitudes') }}"><span>↔</span> Solicitudes <b>{{ recibidas|length }}</b></a>
+    <a class="gh-friends-nav {% if vista == 'sugerencias' %}active{% endif %}" href="{{ url_for('amigos', vista='sugerencias') }}"><span>✦</span> Sugerencias</a>
+    <a class="gh-friends-nav {% if vista == 'todos' %}active{% endif %}" href="{{ url_for('amigos', vista='todos') }}"><span>♧</span> Todos mis amigos <b>{{ lista_amigos|length }}</b></a>
+    <div class="gh-sidebar-note">Conecta con otros jugadores y descubre nuevas comunidades.</div>
+  </aside>
+
+  <div class="gh-friends-main">
+    <form class="search-bar gh-friends-search" method="get" action="{{ url_for('amigos') }}">
+      <input type="search" name="q" value="{{ termino }}" placeholder="Buscar jugadores por nombre..." maxlength="40" aria-label="Buscar jugadores">
+      <button class="button primary" type="submit">Buscar</button>
+      {% if termino %}<a class="button secondary" href="{{ url_for('amigos') }}">Limpiar</a>{% endif %}
+    </form>
+
+    {% if vista == 'buscar' %}
+      <div class="gh-section-heading"><div><div class="eyebrow">RESULTADOS</div><h2>Jugadores encontrados</h2><p>Resultados visibles según la configuración de privacidad de cada perfil.</p></div></div>
+      <div class="gh-profile-grid">
+        {% for persona in personas_busqueda %}
+          {% set persona_id = persona._id|string %}
+          {% if persona_id in ids_amigos %}
+            {{ profile_tile(persona, 'friend', 'buscar') }}
+          {% elif persona_id in ids_solicitudes_enviadas %}
+            {{ profile_tile(persona, 'sent', 'buscar') }}
+          {% elif persona_id in ids_solicitudes_recibidas %}
+            {{ profile_tile(persona, 'received', 'buscar') }}
+          {% else %}
+            {{ profile_tile(persona, 'suggestion', 'buscar') }}
+          {% endif %}
         {% else %}
-          <p class="muted">No encontramos usuarios con ese nombre.</p>
+          <div class="empty-state gh-empty"><p>No encontramos jugadores con ese nombre que tengan un perfil visible.</p></div>
         {% endfor %}
       </div>
+
+    {% elif vista == 'solicitudes' %}
+      <div class="gh-section-heading"><div><div class="eyebrow">CONEXIONES</div><h2>Solicitudes de amistad</h2><p>Revisa las invitaciones que recibiste y las que todavía están pendientes.</p></div></div>
+      <section class="panel gh-friends-panel">
+        <h3>Solicitudes recibidas <span class="friends-count">{{ recibidas|length }}</span></h3>
+        <div class="gh-request-list">
+          {% for solicitud in recibidas %}
+            {% if solicitud.emisor %}
+              <article class="gh-request-item">
+                <a href="{{ url_for('perfil_publico', usuario_id=solicitud.emisor_id) }}">{{ avatar(solicitud.emisor) }}</a>
+                <div class="gh-request-person"><strong>{{ solicitud.emisor.nombre }}</strong><small>Quiere conectar contigo</small></div>
+                <div class="friend-actions">
+                  <form method="post" action="{{ url_for('amigos', vista='solicitudes') }}"><input type="hidden" name="accion" value="aceptar"><input type="hidden" name="usuario_id" value="{{ solicitud.emisor_id }}"><input type="hidden" name="solicitud_id" value="{{ solicitud._id }}"><input type="hidden" name="vista" value="solicitudes"><button class="button primary tiny" type="submit">Aceptar</button></form>
+                  <form method="post" action="{{ url_for('amigos', vista='solicitudes') }}"><input type="hidden" name="accion" value="rechazar"><input type="hidden" name="usuario_id" value="{{ solicitud.emisor_id }}"><input type="hidden" name="solicitud_id" value="{{ solicitud._id }}"><input type="hidden" name="vista" value="solicitudes"><button class="button danger tiny" type="submit">Rechazar</button></form>
+                </div>
+              </article>
+            {% endif %}
+          {% else %}<p class="muted">No tienes solicitudes pendientes.</p>{% endfor %}
+        </div>
+      </section>
+      <section class="panel gh-friends-panel">
+        <h3>Solicitudes enviadas</h3>
+        <div class="gh-request-list">
+          {% for solicitud in enviadas %}
+            {% if solicitud.receptor %}
+              <article class="gh-request-item">{{ avatar(solicitud.receptor) }}<div class="gh-request-person"><strong>{{ solicitud.receptor.nombre }}</strong><small>Tu solicitud sigue pendiente</small></div><span class="gh-inline-status">Pendiente</span></article>
+            {% endif %}
+          {% else %}<p class="muted">No has enviado solicitudes.</p>{% endfor %}
+        </div>
+      </section>
+
+    {% elif vista == 'sugerencias' %}
+      <div class="gh-section-heading"><div><div class="eyebrow">NUEVAS CONEXIONES</div><h2>Personas que podrías conocer</h2><p>Jugadores con perfiles públicos que todavía no están en tu lista de amigos.</p></div></div>
+      <div class="gh-profile-grid">
+        {% for persona in sugerencias %}{{ profile_tile(persona, 'suggestion', 'sugerencias') }}
+        {% else %}<div class="empty-state gh-empty"><p>Por ahora no hay nuevas sugerencias. Vuelve más tarde.</p></div>{% endfor %}
+      </div>
+
+    {% elif vista == 'todos' %}
+      <div class="gh-section-heading"><div><div class="eyebrow">TU RED</div><h2>Todos mis amigos</h2><p>{{ lista_amigos|length }} conexión(es) en tu lista.</p></div></div>
+      <div class="gh-profile-grid">
+        {% for persona in lista_amigos %}{{ profile_tile(persona, 'friend', 'todos') }}
+        {% else %}<div class="empty-state gh-empty"><p>Aún no tienes amigos. Explora las sugerencias para comenzar.</p><a class="button primary" href="{{ url_for('amigos', vista='sugerencias') }}">Descubrir jugadores</a></div>{% endfor %}
+      </div>
+
+    {% else %}
+      <div class="gh-welcome-strip"><div><div class="eyebrow">TU ESPACIO SOCIAL</div><h2>Conecta con tu comunidad</h2><p>Encuentra jugadores, amplía tu lista y mantente en contacto.</p></div><a class="button primary" href="{{ url_for('amigos', vista='sugerencias') }}">Explorar jugadores</a></div>
+      <div class="gh-summary-grid">
+        <a href="{{ url_for('amigos', vista='todos') }}" class="gh-summary-card"><span>♧</span><strong>{{ lista_amigos|length }}</strong><small>Amigos</small></a>
+        <a href="{{ url_for('amigos', vista='solicitudes') }}" class="gh-summary-card"><span>↔</span><strong>{{ recibidas|length }}</strong><small>Solicitudes recibidas</small></a>
+        <a href="{{ url_for('amigos', vista='sugerencias') }}" class="gh-summary-card"><span>✦</span><strong>{{ sugerencias|length }}</strong><small>Nuevas sugerencias</small></a>
+      </div>
+      <div class="gh-section-heading"><div><div class="eyebrow">PARA TI</div><h2>Sugerencias de amistad</h2></div><a href="{{ url_for('amigos', vista='sugerencias') }}">Ver todas</a></div>
+      <div class="gh-profile-grid gh-profile-grid-home">
+        {% for persona in sugerencias[:6] %}{{ profile_tile(persona, 'suggestion', 'inicio') }}
+        {% else %}<div class="empty-state gh-empty"><p>No hay sugerencias nuevas por ahora.</p></div>{% endfor %}
+      </div>
+      {% if recibidas %}
+        <div class="gh-section-heading"><div><div class="eyebrow">ACTIVIDAD</div><h2>Solicitudes recientes</h2></div><a href="{{ url_for('amigos', vista='solicitudes') }}">Administrar</a></div>
+        <div class="panel gh-friends-panel gh-request-list">
+          {% for solicitud in recibidas[:3] %}{% if solicitud.emisor %}
+            <article class="gh-request-item">{{ avatar(solicitud.emisor) }}<div class="gh-request-person"><strong>{{ solicitud.emisor.nombre }}</strong><small>Te envió una solicitud</small></div><a class="button secondary tiny" href="{{ url_for('amigos', vista='solicitudes') }}">Revisar</a></article>
+          {% endif %}{% endfor %}
+        </div>
+      {% endif %}
     {% endif %}
   </div>
-
-  <div class="friends-columns">
-    <section class="panel">
-      <h2>Solicitudes recibidas <span class="friends-count">{{ recibidas|length }}</span></h2>
-      <div class="friends-list">
-        {% for solicitud in recibidas %}
-          {% if solicitud.emisor %}
-            <article class="friend-item">
-              <div class="friend-person">
-                {% if solicitud.emisor.get('foto_perfil') %}
-                  <img class="friend-avatar" src="{{ solicitud.emisor.foto_perfil }}" alt="">
-                {% else %}
-                  <div class="friend-avatar friend-avatar-letter">{{ solicitud.emisor.nombre[:1]|upper }}</div>
-                {% endif %}
-                <strong>{{ solicitud.emisor.nombre }}</strong>
-              </div>
-              <div class="friend-actions">
-                <form method="post">
-                  <input type="hidden" name="accion" value="aceptar">
-                  <input type="hidden" name="usuario_id" value="{{ solicitud.emisor_id }}">
-                  <input type="hidden" name="solicitud_id" value="{{ solicitud._id }}">
-                  <button class="button primary tiny" type="submit">Aceptar</button>
-                </form>
-                <form method="post">
-                  <input type="hidden" name="accion" value="rechazar">
-                  <input type="hidden" name="usuario_id" value="{{ solicitud.emisor_id }}">
-                  <input type="hidden" name="solicitud_id" value="{{ solicitud._id }}">
-                  <button class="button danger tiny" type="submit">Rechazar</button>
-                </form>
-              </div>
-            </article>
-          {% endif %}
-        {% else %}
-          <p class="muted">No tienes solicitudes pendientes.</p>
-        {% endfor %}
-      </div>
-    </section>
-
-    <section class="panel">
-      <h2>Solicitudes enviadas</h2>
-      <div class="friends-list">
-        {% for solicitud in enviadas %}
-          {% if solicitud.receptor %}
-            <article class="friend-item">
-              <div class="friend-person"><strong>{{ solicitud.receptor.nombre }}</strong></div>
-              <span class="muted">Pendiente</span>
-            </article>
-          {% endif %}
-        {% else %}
-          <p class="muted">No has enviado solicitudes.</p>
-        {% endfor %}
-      </div>
-    </section>
-  </div>
-
-  <section class="panel friends-list-panel">
-    <h2>Mi lista de amigos <span class="friends-count">{{ lista_amigos|length }}</span></h2>
-    <div class="friends-list">
-      {% for persona in lista_amigos %}
-        <article class="friend-item">
-          <div class="friend-person">
-            {% if persona.get('foto_perfil') %}
-              <img class="friend-avatar" src="{{ persona.foto_perfil }}" alt="">
-            {% else %}
-              <div class="friend-avatar friend-avatar-letter">{{ persona.nombre[:1]|upper }}</div>
-            {% endif %}
-            <strong>{{ persona.nombre }}</strong>
-          </div>
-        </article>
-      {% else %}
-        <p class="muted">Todavía no tienes amigos. Busca jugadores para comenzar.</p>
-      {% endfor %}
-    </div>
-  </section>
 </section>
 {% endblock %}

@@ -3,6 +3,7 @@
 {% block title %}GameHub | Iniciar sesión{% endblock %}
 
 {% block content %}
+{% if intro_gamehub %}<div class="gh-intro-overlay" id="gh-intro-overlay"><div class="gh-intro-screen">{% if intro_gamehub.tipo.startswith('video/') %}<video src="{{ intro_gamehub.datos }}" autoplay muted playsinline id="gh-intro-video"></video>{% endif %}<div class="gh-intro-copy"><span>GAMEHUB</span><h2>Tu comunidad. Tu partida.</h2><button type="button" class="button primary" id="gh-intro-skip">Entrar</button></div></div></div>{% endif %}
 <section class="auth-wrap">
     <div class="auth-card">
 
@@ -52,6 +53,8 @@
             </button>
 
         </form>
+
+        {% if google_auth_ready %}<a class="button secondary full gh-google-login" href="{{ url_for('login_google') }}">Continuar con Google</a>{% endif %}
 
         <p class="auth-switch">
             ¿No tienes cuenta?

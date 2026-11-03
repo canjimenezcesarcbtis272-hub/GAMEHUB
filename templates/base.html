@@ -1,18 +1,105 @@
 <!doctype html>
 <html lang="es">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}GameHub{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/gamehub.css') }}">
 </head>
-<body>
-  <header class="topbar"><a class="brand" href="{{ url_for('inicio') }}"><span class="brand-icon">🎮</span> GAME<span>HUB</span></a>
-    <nav><a href="{{ url_for('inicio') }}">Inicio</a><a href="{{ url_for('comunidad') }}">Comunidad</a>{% if usuario %}<a href="{{ url_for('amigos') }}">Amigos</a><a href="{{ url_for('mensajes') }}">Mensajes</a><a href="{{ url_for('logros') }}">Logros</a>{% endif %}<a href="{{ url_for('tienda') }}">Tienda</a>{% if usuario %}<a href="{{ url_for('carrito') }}">Carrito</a><a href="{{ url_for('perfil') }}">Mi perfil</a>{% if usuario.rol == 'admin' %}<a href="{{ url_for('nuevo_videojuego') }}">Agregar juego</a>{% endif %}<form class="inline-form" method="post" action="{{ url_for('logout') }}"><button class="nav-button" type="submit">Salir</button></form>{% else %}<a href="{{ url_for('login') }}">Iniciar sesión</a><a class="nav-register" href="{{ url_for('registro') }}">Crear cuenta</a>{% endif %}</nav>
+{% set preferencias_globales = usuario.get('preferencias', {}) if usuario else {} %}
+{% set fondo_personalizado = preferencias_globales.get('fondo_personalizado') if usuario else none %}
+<body data-user-id="{{ usuario._id if usuario else '' }}"
+  data-rtx="{{ preferencias_globales.get('modo_rtx', 'auto') if usuario else 'off' }}"
+  data-animaciones="{{ preferencias_globales.get('animaciones', 'si') if usuario else 'si' }}"
+  data-visual-mode="{{ preferencias_globales.get('modo_visual', 'normal') }}"
+  data-intensidad="{{ preferencias_globales.get('intensidad', 'normal') }}"
+  data-acento="{{ preferencias_globales.get('acento', 'cyan') }}"
+  data-particulas="{{ 'si' if preferencias_globales.get('efectos', {}).get('particulas', false) else 'no' }}"
+  data-parallax="{{ 'si' if preferencias_globales.get('efectos', {}).get('parallax', false) else 'no' }}"
+  data-brillo="{{ 'si' if preferencias_globales.get('efectos', {}).get('brillo', true) else 'no' }}"
+  data-ripple="{{ 'si' if preferencias_globales.get('efectos', {}).get('ripple', true) else 'no' }}"
+  data-cursor="{{ 'si' if preferencias_globales.get('efectos', {}).get('cursor', false) else 'no' }}"
+  data-musica-activa="{{ 'si' if preferencias_globales.get('musica_activa', false) else 'no' }}"
+>
+  <div class="gh-default-background" aria-hidden="true"></div>
+  {% if fondo_personalizado %}
+    <div class="gh-custom-background" aria-hidden="true">
+      {% if fondo_personalizado.get('tipo', '').startswith('video/') %}
+        <video src="{{ fondo_personalizado.datos }}" autoplay muted loop playsinline></video>
+      {% else %}
+        <img src="{{ fondo_personalizado.datos }}" alt="">
+      {% endif %}
+    </div>
+  {% endif %}
+  <div class="gh-particles" id="gh-particles" aria-hidden="true"></div>
+  <div class="gh-cursor-glow" id="gh-cursor-glow" aria-hidden="true"></div>
+
+  <header class="topbar gh-topbar">
+    <a class="brand" href="{{ url_for('inicio') }}"><span class="brand-icon">🎮</span> GAME<span>HUB</span></a>
+    <div class="gh-topbar-actions">
+      {% if usuario %}
+        <a class="gh-topbar-link" href="{{ url_for('ver_notificaciones') }}" aria-label="Notificaciones" title="Notificaciones">♧{% if notificaciones_pendientes %}<span class="gh-topbar-badge" id="notification-count-top">{{ notificaciones_pendientes }}</span>{% else %}<span class="gh-topbar-badge" id="notification-count-top" hidden></span>{% endif %}</a>
+        <a class="gh-topbar-link" href="{{ url_for('mensajes') }}" aria-label="Mensajes" title="Mensajes">✉</a>
+        <a class="gh-topbar-profile" href="{{ url_for('perfil') }}">
+          {% if usuario.get('foto_perfil') %}<img src="{{ usuario.foto_perfil }}" alt="">
+          {% else %}<span>{{ usuario.nombre[:1]|upper }}</span>{% endif %}
+          <span>Mi perfil</span>
+        </a>
+      {% else %}
+        <a class="button secondary tiny" href="{{ url_for('login') }}">Iniciar sesión</a>
+        <a class="button primary tiny" href="{{ url_for('registro') }}">Crear cuenta</a>
+      {% endif %}
+      {% if usuario %}<button class="gh-menu-toggle" id="gh-menu-toggle" type="button" aria-label="Contraer menú" aria-expanded="true" aria-controls="gh-sidebar">☰</button>{% endif %}
+    </div>
   </header>
-  <main class="page-shell">
-    {% with mensajes = get_flashed_messages(with_categories=true) %}{% if mensajes %}<div class="messages">{% for tipo, mensaje in mensajes %}<div class="alert {{ tipo }}">{{ mensaje }}</div>{% endfor %}</div>{% endif %}{% endwith %}
-    {% block content %}{% endblock %}
-  </main>
+
+  <div class="gh-app-layout">
+    {% if usuario %}
+      <div class="gh-sidebar-backdrop" id="gh-sidebar-backdrop"></div>
+      <aside class="gh-sidebar" id="gh-sidebar" aria-label="Menú principal">
+        <div class="gh-sidebar-heading">MENÚ PRINCIPAL</div>
+        <nav class="gh-sidebar-nav">
+          <a href="{{ url_for('inicio') }}" title="Inicio"><span class="gh-nav-icon">⌂</span><span class="gh-nav-label">Inicio</span></a>
+          <a href="{{ url_for('comunidad') }}" title="Comunidad"><span class="gh-nav-icon">▤</span><span class="gh-nav-label">Comunidad</span></a>
+          <a href="{{ url_for('amigos') }}" title="Amigos"><span class="gh-nav-icon">♧</span><span class="gh-nav-label">Amigos</span></a>
+          <a href="{{ url_for('lista_grupos') }}" title="Grupos"><span class="gh-nav-icon">♙</span><span class="gh-nav-label">Grupos</span></a>
+          <a href="{{ url_for('mensajes') }}" title="Mensajes"><span class="gh-nav-icon">✉</span><span class="gh-nav-label">Mensajes</span></a>
+          <a href="{{ url_for('ver_notificaciones') }}" title="Notificaciones"><span class="gh-nav-icon">♧</span><span class="gh-nav-label">Notificaciones <b class="gh-nav-badge" id="notification-count" {% if not notificaciones_pendientes %}hidden{% endif %}>{{ notificaciones_pendientes }}</b></span></a>
+          <a href="{{ url_for('guardados') }}" title="Guardados"><span class="gh-nav-icon">▣</span><span class="gh-nav-label">Guardados</span></a>
+          <a href="{{ url_for('logros') }}" title="Logros"><span class="gh-nav-icon">◇</span><span class="gh-nav-label">Logros</span></a>
+          <a href="{{ url_for('tienda') }}" title="Tienda"><span class="gh-nav-icon">▣</span><span class="gh-nav-label">Tienda</span></a>
+          <a href="{{ url_for('carrito') }}" title="Carrito"><span class="gh-nav-icon">🛒</span><span class="gh-nav-label">Carrito</span></a>
+        </nav>
+        <div class="gh-sidebar-divider"></div>
+        <div class="gh-sidebar-heading">CUENTA</div>
+        <nav class="gh-sidebar-nav">
+          <a href="{{ url_for('perfil') }}" title="Mi perfil"><span class="gh-nav-icon">◎</span><span class="gh-nav-label">Mi perfil</span></a>
+          {% if usuario.rol == 'admin' %}<a href="{{ url_for('nuevo_videojuego') }}" title="Agregar juego"><span class="gh-nav-icon">＋</span><span class="gh-nav-label">Agregar juego</span></a>{% endif %}
+          <form method="post" action="{{ url_for('logout') }}"><button type="submit" title="Cerrar sesión"><span class="gh-nav-icon">↪</span><span class="gh-nav-label">Cerrar sesión</span></button></form>
+        </nav>
+        <div class="gh-sidebar-bottom"><span class="gh-sidebar-dot"></span><span class="gh-nav-label">GAMEHUB</span></div>
+      </aside>
+    {% endif %}
+
+    <main class="page-shell">
+      {% with mensajes = get_flashed_messages(with_categories=true) %}
+        {% if mensajes %}<div class="messages">{% for tipo, mensaje in mensajes %}<div class="alert {{ tipo }}">{{ mensaje }}</div>{% endfor %}</div>{% endif %}
+      {% endwith %}
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+
+  {% if usuario and preferencias_globales.get('musica') %}
+    <div class="gh-music-player" id="gh-music-player">
+      <audio id="gh-background-audio" src="{{ preferencias_globales.musica.datos }}" loop preload="metadata"></audio>
+      <span class="gh-music-note" aria-hidden="true">♫</span>
+      <div class="gh-music-info"><strong>Música de fondo</strong><small>{{ preferencias_globales.musica.nombre }}</small></div>
+      <button type="button" id="gh-music-toggle" aria-label="Reproducir música">▶</button>
+      <label class="gh-volume-control" title="Volumen"><span>♪</span><input type="range" id="gh-music-volume" min="0" max="100" value="{{ preferencias_globales.get('volumen_musica', 35) }}" aria-label="Volumen de música"></label>
+    </div>
+  {% endif %}
+
   <footer class="footer">GAMEHUB <span>•</span> Tu espacio para descubrir videojuegos</footer>
   <script src="{{ url_for('static', filename='js/gamehub.js') }}"></script>
-</body></html>
+</body>
+</html>

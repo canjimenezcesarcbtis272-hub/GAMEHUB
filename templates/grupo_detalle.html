@@ -1,0 +1,69 @@
+{% extends 'base.html' %}
+{% block title %}GAMEHUB | {{ grupo.nombre }}{% endblock %}
+{% block content %}
+<a class="back-link" href="{{ url_for('lista_grupos') }}">← Volver a grupos</a>
+<section class="page-intro">
+  <div class="eyebrow">{{ grupo.tema or 'GRUPO' }} · {{ grupo.privacidad }}</div>
+  <h1>{{ grupo.nombre }}</h1>
+  <p>{{ grupo.descripcion }}</p>
+  <small>{{ grupo.miembro_count }} miembro(s)</small>
+</section>
+
+{% if not miembro %}
+  {% if grupo.privacidad == 'Público' %}
+  <form method="post"><input type="hidden" name="accion" value="unirse"><button class="button primary" type="submit">Unirme al grupo</button></form>
+  {% endif %}
+{% else %}
+  <section class="panel gh-group-post-form">
+    <h2>Compartir con el grupo</h2>
+    <form method="post" enctype="multipart/form-data">
+      <input type="hidden" name="accion" value="publicar">
+      <textarea name="contenido" maxlength="1200" rows="3" placeholder="Comparte algo con el grupo..."></textarea>
+      <label class="gh-file-picker"><span class="gh-file-picker-button">Adjuntar archivo</span><span class="gh-file-picker-name" data-file-name>Sin archivo seleccionado</span><input type="file" name="adjunto" accept="image/*,audio/*,video/mp4,video/webm,.pdf,.doc,.docx,.txt,.ppt,.pptx"></label>
+      <small class="muted">Imágenes, audio, video y documentos. Máximo 5 MB.</small>
+      <button class="button primary" type="submit">Publicar</button>
+    </form>
+  </section>
+  {% if not es_creador %}
+  <form method="post"><input type="hidden" name="accion" value="salir"><button class="button secondary tiny" type="submit">Salir del grupo</button></form>
+  {% endif %}
+{% endif %}
+
+{% if es_creador %}
+<section class="panel gh-group-moderation">
+  <h2>Administración del grupo</h2>
+  <p class="muted">Asigna moderadores para mantener el espacio organizado.</p>
+  {% for miembro_item in miembros_detalle %}
+    {% set miembro_id = miembro_item._id|string %}
+    {% if miembro_id != grupo.creador_id %}
+    <div class="gh-group-member-row">
+      <span>{{ miembro_item.nombre }}</span>
+      <form method="post"><input type="hidden" name="accion" value="cambiar_moderador"><input type="hidden" name="usuario_id" value="{{ miembro_id }}"><button class="button tiny secondary" type="submit">{{ 'Quitar moderador' if miembro_id in moderadores else 'Hacer moderador' }}</button></form>
+    </div>
+    {% endif %}
+  {% endfor %}
+  <form method="post" onsubmit="return confirm('¿Eliminar este grupo y todas sus publicaciones?');"><input type="hidden" name="accion" value="eliminar_grupo"><button class="button danger tiny" type="submit">Eliminar grupo</button></form>
+</section>
+{% endif %}
+
+<section class="gh-group-posts">
+  {% for post in posts %}
+  <article class="panel gh-group-post">
+    <div class="gh-group-post-heading"><strong>{{ post.autor }}</strong><small>{{ post.fecha.strftime('%d/%m/%Y %H:%M') if post.fecha else '' }}</small></div>
+    {% if post.contenido %}<p>{{ post.contenido }}</p>{% endif %}
+    {% if post.adjunto %}
+      {% if post.adjunto.tipo.startswith('image/') %}<img class="gh-group-attachment" data-lightbox src="{{ post.adjunto.datos }}" alt="Archivo compartido en el grupo" loading="lazy">
+      {% elif post.adjunto.tipo.startswith('audio/') %}<audio controls preload="none" src="{{ post.adjunto.datos }}"></audio>
+      {% elif post.adjunto.tipo.startswith('video/') %}<video class="gh-group-attachment" controls preload="none" src="{{ post.adjunto.datos }}"></video>
+      {% else %}<a class="attachment-download" href="{{ post.adjunto.datos }}" download="{{ post.adjunto.nombre }}">Descargar {{ post.adjunto.nombre }}</a>{% endif %}
+    {% endif %}
+    {% if miembro %}
+      <form method="post" class="gh-group-comment-form"><input type="hidden" name="accion" value="comentar"><input type="hidden" name="post_id" value="{{ post._id }}"><input name="contenido" maxlength="500" placeholder="Escribe un comentario..." required><button class="button tiny secondary" type="submit">Responder</button></form>
+    {% endif %}
+    {% for comentario in post.comentarios or [] %}<p class="gh-group-comment"><strong>{{ comentario.autor }}:</strong> {{ comentario.contenido }}</p>{% endfor %}
+    {% if es_moderador %}<form method="post" class="gh-group-mod-action" onsubmit="return confirm('¿Eliminar esta publicación?');"><input type="hidden" name="accion" value="eliminar_publicacion"><input type="hidden" name="post_id" value="{{ post._id }}"><button class="button danger tiny" type="submit">Eliminar publicación</button></form>{% endif %}
+  </article>
+  {% else %}<div class="empty-state"><p>Este grupo todavía no tiene publicaciones.</p></div>{% endfor %}
+</section>
+<div class="gh-lightbox" id="gh-lightbox" hidden role="dialog" aria-modal="true"><button type="button" id="gh-lightbox-close" aria-label="Cerrar">×</button><img id="gh-lightbox-image" alt="Imagen ampliada"></div>
+{% endblock %}

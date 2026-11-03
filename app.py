@@ -1,10 +1,15 @@
 #imports necesarios para el funcionamiento de la app
 import os
 import re
+import hashlib
+import secrets
+from datetime import datetime, timedelta
 from dotenv import load_dotenv
 import base64
-from datetime import datetime
 from functools import wraps
+from email.message import EmailMessage
+import smtplib
+from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
 from bson import ObjectId
 from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify, abort
@@ -17,8 +22,59 @@ load_dotenv()
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "clave-local-gamehub-cambiar-en-produccion")
-# Permite solicitudes de hasta 7 MB para adjuntar archivos de hasta 5 MB.
-app.config["MAX_CONTENT_LENGTH"] = 7 * 1024 * 1024
+# Cada archivo puede pesar hasta 5 MB; se deja margen para los datos multipart.
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = 6 * 1024 * 1024
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = os.environ.get("COOKIE_SECURE", "false").lower() == "true"
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=14)
+
+
+# OAuth de Google y verificación por correo son opcionales: requieren credenciales propias.
+try:
+    from authlib.integrations.flask_client import OAuth
+    oauth = OAuth(app)
+    google = oauth.register(
+        name="google",
+        client_id=os.environ.get("GOOGLE_CLIENT_ID"),
+        client_secret=os.environ.get("GOOGLE_CLIENT_SECRET"),
+        server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",
+        client_kwargs={"scope": "openid email profile"}
+    ) if os.environ.get("GOOGLE_CLIENT_ID") and os.environ.get("GOOGLE_CLIENT_SECRET") else None
+except ImportError:
+    oauth = None
+    google = None
+
+GOOGLE_AUTH_READY = google is not None
+MAIL_READY = bool(os.environ.get("MAIL_SERVER") and os.environ.get("MAIL_USERNAME") and os.environ.get("MAIL_PASSWORD"))
+email_serializer = URLSafeTimedSerializer(app.secret_key)
+
+
+def enviar_verificacion_correo(correo):
+    token = email_serializer.dumps(correo, salt="gamehub-email-verification")
+    enlace = url_for("verificar_correo", token=token, _external=True)
+    mensaje = EmailMessage()
+    mensaje["Subject"] = "Verifica tu correo de GAMEHUB"
+    mensaje["From"] = os.environ.get("MAIL_FROM", os.environ.get("MAIL_USERNAME"))
+    mensaje["To"] = correo
+    mensaje.set_content(f"Confirma tu correo para activar tu cuenta de GAMEHUB: {enlace}\n\nEl enlace vence en una hora.")
+    servidor = os.environ.get("MAIL_SERVER")
+    puerto = int(os.environ.get("MAIL_PORT", "587"))
+    with smtplib.SMTP(servidor, puerto, timeout=15) as smtp:
+        if os.environ.get("MAIL_USE_TLS", "true").lower() == "true":
+            smtp.starttls()
+        smtp.login(os.environ.get("MAIL_USERNAME"), os.environ.get("MAIL_PASSWORD"))
+        smtp.send_message(mensaje)
+
+
+@app.errorhandler(413)
+def archivo_demasiado_grande(_error):
+    mensaje = "El archivo supera el límite máximo de 5 MB."
+    if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+        return jsonify(ok=False, message=mensaje), 413
+    flash(mensaje, "error")
+    return redirect(request.referrer or url_for("inicio"))
 
 MONGO_URI = os.environ.get("MONGO_URI")
 MONGO_DB = os.environ.get("MONGO_DB", "gamehub_db")
@@ -33,6 +89,13 @@ usuarios = base_datos["usuarios"]
 publicaciones = base_datos["publicaciones"]
 productos_tienda = base_datos["productos_tienda"]
 solicitudes_amistad = base_datos["solicitudes_amistad"]
+notificaciones = base_datos["notificaciones"]
+grupos = base_datos["grupos"]
+publicaciones_grupo = base_datos["publicaciones_grupo"]
+llamadas = base_datos["llamadas"]
+senales_llamada = base_datos["senales_llamada"]
+configuracion_sitio = base_datos["configuracion_sitio"]
+intentos_login = base_datos["intentos_login"]
 
 ESTADOS = ["Disponible", "En desarrollo"]
 
@@ -54,11 +117,58 @@ JUEGOS_DEMO = {
 CATEGORIAS = ["Acción", "Aventura", "Shooter", "RPG", "Estrategia", "Deportes", "Simulación", "Indie", "Otro"]
 
 
+def es_amigo(usuario, otro_id):
+    return bool(usuario and str(otro_id) in [str(x) for x in usuario.get("amigos", [])])
+
+
+def crear_notificacion(receptor_id, tipo, titulo, texto, enlace, emisor_id=None):
+    if not receptor_id or (emisor_id and str(receptor_id) == str(emisor_id)):
+        return
+    notificaciones.insert_one({
+        "receptor_id": str(receptor_id),
+        "emisor_id": str(emisor_id) if emisor_id else None,
+        "tipo": tipo,
+        "titulo": titulo[:90],
+        "texto": texto[:220],
+        "enlace": enlace,
+        "leida": False,
+        "fecha": datetime.utcnow()
+    })
+
+
+def clave_conversacion(usuario_id, otro_id):
+    return "_".join(sorted([str(usuario_id), str(otro_id)]))
+
+
+def puede_chatear(usuario, otro):
+    return bool(usuario and otro and es_amigo(usuario, otro["_id"]) and es_amigo(otro, usuario["_id"]))
+
+
+def usuario_en_linea(persona):
+    preferencias = persona.get("preferencias", {})
+    if preferencias.get("mostrar_estado_online", True) is False:
+        return False
+    ultima = persona.get("ultima_conexion")
+    return bool(ultima and isinstance(ultima, datetime) and ultima >= datetime.utcnow() - timedelta(minutes=2))
+
+
+def url_plataforma_valida(valor):
+    valor = (valor or "").strip()
+    return valor if valor.startswith(("https://", "http://")) and len(valor) <= 250 else ""
+
+
 def usuario_actual():
     if "usuario_id" not in session:
         return None
     try:
-        return usuarios.find_one({"_id": ObjectId(session["usuario_id"])}, {"password": 0})
+        cuenta = usuarios.find_one({"_id": ObjectId(session["usuario_id"])}, {"password": 0})
+        if not cuenta:
+            return None
+        version = int(cuenta.get("version_sesion", 0))
+        if int(session.get("version_sesion", 0)) != version:
+            session.clear()
+            return None
+        return cuenta
     except Exception:
         return None
 
@@ -83,7 +193,7 @@ def admin_requerido(funcion):
     return revisar
 
 
-def guardar_adjunto(archivo):
+def guardar_adjunto(archivo, tamano_maximo=MAX_UPLOAD_BYTES):
     """Valida un archivo y lo prepara para guardarlo en MongoDB."""
     if not archivo or not archivo.filename:
         return None
@@ -110,6 +220,9 @@ def guardar_adjunto(archivo):
 
         # Audio y video
         ".mp3": "audio/mpeg",
+        ".m4a": "audio/mp4",
+        ".ogg": "audio/ogg",
+        ".wav": "audio/wav",
         ".mp4": "video/mp4",
         ".webm": "video/webm",
         ".mov": "video/quicktime"
@@ -120,15 +233,14 @@ def guardar_adjunto(archivo):
             "Tipo de archivo no permitido. Usa imágenes, documentos, MP3 o videos MP4, WEBM y MOV."
         )
 
-    # Lee como máximo 5 MB más un byte para detectar archivos grandes.
-    tamano_maximo = 5 * 1024 * 1024
+    # Lee el tamaño permitido más un byte para detectar archivos grandes.
     contenido = archivo.read(tamano_maximo + 1)
 
     if not contenido:
         raise ValueError("El archivo está vacío.")
 
     if len(contenido) > tamano_maximo:
-        raise ValueError("El archivo no puede pesar más de 5 MB.")
+        raise ValueError(f"El archivo no puede pesar más de {max(1, tamano_maximo // (1024 * 1024))} MB.")
 
     mime = tipos_permitidos[extension]
 
@@ -155,7 +267,17 @@ def datos_videojuego(formulario):
 
 @app.context_processor
 def datos_globales():
-    return {"usuario": usuario_actual(), "categorias": CATEGORIAS, "estados": ESTADOS}
+    cuenta = usuario_actual()
+    pendientes = notificaciones.count_documents({"receptor_id": str(cuenta["_id"]), "leida": False}) if cuenta else 0
+    sitio = configuracion_sitio.find_one({"_id": "global"}) or {}
+    return {
+        "usuario": cuenta,
+        "categorias": CATEGORIAS,
+        "estados": ESTADOS,
+        "notificaciones_pendientes": pendientes,
+        "intro_gamehub": sitio.get("intro_video"),
+        "google_auth_ready": GOOGLE_AUTH_READY
+    }
 
 
 # Inicio y catálogo de videojuegos
@@ -198,19 +320,41 @@ def login():
         correo = request.form.get("correo", "").strip().lower()
         password = request.form.get("password", "")
 
-        # Busca la cuenta usando el correo
-        cuenta = usuarios.find_one({"correo": correo})
+        ip_hash = hashlib.sha256((request.remote_addr or "desconocida").encode("utf-8")).hexdigest()
+        clave_intento = hashlib.sha256((correo + ip_hash + app.secret_key).encode("utf-8")).hexdigest()
+        estado_intento = intentos_login.find_one({"_id": clave_intento}) or {"cantidad": 0}
+        if estado_intento.get("bloqueado_hasta") and estado_intento["bloqueado_hasta"] > datetime.utcnow():
+            flash("Demasiados intentos. Espera unos minutos antes de volver a intentarlo.", "error")
+            return render_template("login.html"), 429
 
-        # Verifica si la cuenta existe y la contraseña coincide
+        cuenta = usuarios.find_one({"correo": correo})
         if cuenta and check_password_hash(cuenta["password"], password):
+            if MAIL_READY and not cuenta.get("correo_verificado", False):
+                try:
+                    enviar_verificacion_correo(correo)
+                    flash("Tu cuenta aún no está verificada. Te enviamos otro enlace de activación.", "error")
+                except (OSError, smtplib.SMTPException):
+                    flash("Tu cuenta aún no está verificada y el correo no pudo enviarse. Revisa la configuración SMTP.", "error")
+                return render_template("login.html"), 403
+            intentos_login.delete_one({"_id": clave_intento})
+            session.clear()
+            session.permanent = True
             session["usuario_id"] = str(cuenta["_id"])
+            session["version_sesion"] = int(cuenta.get("version_sesion", 0))
+            usuarios.update_one({"_id": cuenta["_id"]}, {"$set": {"ultima_conexion": datetime.utcnow()}})
 
             # Muestra un mensaje si el inicio de sesión fue correcto
             flash("Sesión iniciada correctamente.", "success")
 
             return redirect(url_for("inicio"))
 
-        # Muestra un mensaje si los datos son incorrectos
+        # Limita intentos fallidos para proteger las cuentas.
+        cantidad = int(estado_intento.get("cantidad", 0)) + 1
+        datos_intento = {"cantidad": cantidad, "actualizado": datetime.utcnow()}
+        if cantidad >= 8:
+            datos_intento["bloqueado_hasta"] = datetime.utcnow() + timedelta(minutes=15)
+            datos_intento["cantidad"] = 0
+        intentos_login.update_one({"_id": clave_intento}, {"$set": datos_intento}, upsert=True)
         flash("Correo o contraseña incorrectos. Inténtalo de nuevo.", "error")
 
     # Muestra la página de inicio de sesión
@@ -223,8 +367,8 @@ def registro():
         nombre = request.form.get("nombre", "").strip()
         correo = request.form.get("correo", "").strip().lower()
         password = request.form.get("password", "")
-        if not nombre or not correo or len(password) < 6:
-            flash("Completa los campos. La contraseña debe tener al menos 6 caracteres.", "error")
+        if not nombre or not correo or len(password) < 8:
+            flash("Completa los campos. La contraseña debe tener al menos 8 caracteres.", "error")
         elif usuarios.find_one({"correo": correo}):
             flash("Ese correo ya está registrado.", "error")
         else:
@@ -239,9 +383,20 @@ def registro():
                 "banner": "",
                 "amigos": [],
                 "privacidad_perfil": "Público",
+                "preferencias": {"modo_visual": "normal", "modo_rtx": "auto", "animaciones": "si", "mostrar_estado_online": True},
+                "enlaces_plataformas": {},
+                "guardados": [],
+                "correo_verificado": not MAIL_READY,
                 "fecha": datetime.utcnow()
             })
-            flash("Cuenta creada. Ya puedes iniciar sesión.", "success")
+            if MAIL_READY:
+                try:
+                    enviar_verificacion_correo(correo)
+                    flash("Cuenta creada. Revisa tu correo para activar el acceso.", "success")
+                except (OSError, smtplib.SMTPException):
+                    flash("La cuenta se creó, pero no se pudo enviar el correo. Revisa la configuración SMTP y vuelve a iniciar sesión para reenviar el enlace.", "error")
+            else:
+                flash("Cuenta creada. Ya puedes iniciar sesión. La verificación por correo se activa al configurar SMTP.", "success")
             return redirect(url_for("login"))
     return render_template("registro.html")
 
@@ -250,6 +405,59 @@ def registro():
 def logout():
     session.clear()
     flash("Sesión cerrada.", "info")
+    return redirect(url_for("inicio"))
+
+
+@app.route("/verificar-correo/<token>")
+def verificar_correo(token):
+    try:
+        correo = email_serializer.loads(token, salt="gamehub-email-verification", max_age=3600)
+    except SignatureExpired:
+        flash("El enlace de verificación venció. Solicita uno nuevo.", "error")
+        return redirect(url_for("login"))
+    except BadSignature:
+        abort(404)
+    resultado = usuarios.update_one({"correo": correo}, {"$set": {"correo_verificado": True}})
+    flash("Tu correo quedó verificado. Ya puedes iniciar sesión." if resultado.matched_count else "No encontramos esa cuenta.", "success" if resultado.matched_count else "error")
+    return redirect(url_for("login"))
+
+
+@app.route("/login/google")
+def login_google():
+    if not GOOGLE_AUTH_READY:
+        abort(404)
+    return google.authorize_redirect(url_for("login_google_callback", _external=True))
+
+
+@app.route("/login/google/callback")
+def login_google_callback():
+    if not GOOGLE_AUTH_READY:
+        abort(404)
+    try:
+        token = google.authorize_access_token()
+        perfil_google = google.userinfo()
+    except Exception:
+        flash("No se pudo completar el acceso con Google.", "error")
+        return redirect(url_for("login"))
+    correo = str(perfil_google.get("email", "")).lower().strip()
+    google_id = str(perfil_google.get("sub", ""))
+    if not correo or not google_id or not perfil_google.get("email_verified"):
+        flash("Google no confirmó una dirección de correo válida.", "error")
+        return redirect(url_for("login"))
+    cuenta = usuarios.find_one({"correo": correo})
+    if cuenta and cuenta.get("google_id") not in [None, google_id]:
+        abort(403)
+    if not cuenta:
+        nuevo = {"nombre": (perfil_google.get("name") or correo.split("@")[0])[:30], "correo": correo, "password": generate_password_hash(secrets.token_urlsafe(32)), "rol": "usuario", "favoritos": [], "puntos": 0, "logros": [], "banner": "", "amigos": [], "privacidad_perfil": "Público", "preferencias": {"modo_visual": "normal", "modo_rtx": "auto", "animaciones": "si", "mostrar_estado_online": True}, "enlaces_plataformas": {}, "guardados": [], "correo_verificado": True, "google_id": google_id, "fecha": datetime.utcnow()}
+        creado = usuarios.insert_one(nuevo)
+        cuenta = usuarios.find_one({"_id": creado.inserted_id})
+    else:
+        usuarios.update_one({"_id": cuenta["_id"]}, {"$set": {"google_id": google_id, "correo_verificado": True}})
+    session.clear()
+    session.permanent = True
+    session["usuario_id"] = str(cuenta["_id"])
+    session["version_sesion"] = int(cuenta.get("version_sesion", 0))
+    usuarios.update_one({"_id": cuenta["_id"]}, {"$set": {"ultima_conexion": datetime.utcnow()}})
     return redirect(url_for("inicio"))
 
 
@@ -378,6 +586,7 @@ def comentar(id):
         publicaciones.update_one({"_id": post["_id"], "comentarios.id": comentario_padre}, {"$push": {"comentarios.$.respuestas": nuevo}})
     else:
         publicaciones.update_one({"_id": post["_id"]}, {"$push": {"comentarios": nuevo}})
+    crear_notificacion(post.get("usuario_id"), "comentario", "Nueva respuesta" if comentario_padre else "Nuevo comentario", f"{autor.get('nombre', 'Un jugador')} comentó en tu publicación.", url_for("comunidad") + "#post-" + id, str(autor["_id"]))
     flash("Respuesta agregada." if comentario_padre else "Comentario agregado.", "success")
     return redirect(url_for("comunidad") + "#post-" + id)
 
@@ -484,7 +693,8 @@ def dar_like(id):
         publicaciones.update_one({"_id": post["_id"]}, {"$pull": {"likes": uid}})
     else:
         publicaciones.update_one({"_id": post["_id"]}, {"$addToSet": {"likes": uid}})
-    return redirect(url_for("comunidad"))
+        crear_notificacion(post.get("usuario_id"), "reaccion", "Nueva reacción", f"{usuario_actual().get('nombre', 'Un jugador')} reaccionó a tu publicación.", url_for("comunidad") + "#post-" + id, uid)
+    return redirect(request.referrer or url_for("comunidad"))
 
 
 # Tienda de demostración y carrito de compras
@@ -599,7 +809,25 @@ def perfil():
             except ValueError as error:
                 flash(str(error), "error")
                 return redirect(url_for("perfil"))
-        cambios.update({"nombre": nombre, "descripcion": descripcion, "privacidad_perfil": privacidad})
+        enlaces = {
+            "steam": url_plataforma_valida(request.form.get("steam")),
+            "playstation": url_plataforma_valida(request.form.get("playstation")),
+            "xbox": url_plataforma_valida(request.form.get("xbox")),
+            "discord": url_plataforma_valida(request.form.get("discord")),
+            "twitch": url_plataforma_valida(request.form.get("twitch")),
+            "nintendo": url_plataforma_valida(request.form.get("nintendo"))
+        }
+        cambios.update({"nombre": nombre, "descripcion": descripcion, "privacidad_perfil": privacidad, "enlaces_plataformas": enlaces})
+        portada = request.files.get("portada_perfil")
+        if portada and portada.filename:
+            try:
+                adjunto_portada = guardar_adjunto(portada)
+                if not adjunto_portada or not adjunto_portada["tipo"].startswith("image/"):
+                    raise ValueError("La portada debe ser una imagen.")
+                cambios["portada_perfil"] = adjunto_portada["datos"]
+            except ValueError as error:
+                flash(str(error), "error")
+                return redirect(url_for("perfil"))
         usuarios.update_one({"_id": usuario["_id"]}, {"$set": cambios})
         flash("Perfil actualizado.", "success")
         return redirect(url_for("perfil"))
@@ -655,35 +883,168 @@ def logros():
     return render_template("logros.html", cuenta=usuario, recompensas=recompensas)
 
 
-# Buscar usuarios y administrar solicitudes de amistad
+
+# Descubrir se integra dentro de Amigos para mantener la navegación en un solo lugar.
+@app.route("/descubrir")
+@login_requerido
+def descubrir():
+    return redirect(url_for("amigos", vista="sugerencias"))
+
+
+@app.route("/usuarios/<usuario_id>")
+@login_requerido
+def perfil_publico(usuario_id):
+    if not ObjectId.is_valid(usuario_id):
+        abort(404)
+    persona = usuarios.find_one({"_id": ObjectId(usuario_id)}, {"password": 0})
+    if not persona:
+        abort(404)
+    actual = usuario_actual()
+    actual_id = str(actual["_id"])
+    persona_id = str(persona["_id"])
+    es_amigo = persona_id in actual.get("amigos", [])
+    privacidad = persona.get("privacidad_perfil", "Público")
+    if privacidad == "Privado" or (privacidad == "Amigos" and not es_amigo and actual_id != persona_id):
+        abort(403)
+    solicitud_enviada = solicitudes_amistad.find_one({"emisor_id": actual_id, "receptor_id": persona_id, "estado": "pendiente"})
+    solicitud_recibida = solicitudes_amistad.find_one({"emisor_id": persona_id, "receptor_id": actual_id, "estado": "pendiente"})
+    posts = list(publicaciones.find({"usuario_id": persona_id, "visibilidad": "Público"}).sort("fecha", DESCENDING).limit(20))
+    return render_template(
+        "perfil_publico.html",
+        persona=persona,
+        publicaciones=posts,
+        es_amigo=es_amigo,
+        solicitud_enviada=bool(solicitud_enviada),
+        solicitud_recibida=bool(solicitud_recibida),
+        en_linea=usuario_en_linea(persona)
+    )
+
+
+# Preferencias personales, fondos y música de cada cuenta.
+@app.route("/configuracion", methods=["GET", "POST"])
+@login_requerido
+def configuracion():
+    usuario = usuarios.find_one({"_id": ObjectId(session["usuario_id"])})
+    preferencias = usuario.get("preferencias", {})
+
+    if request.method == "POST":
+        accion = request.form.get("accion", "guardar_visual")
+        if accion == "guardar_visual":
+            modo_rtx = request.form.get("modo_rtx", "auto")
+            modo_visual = request.form.get("modo_visual", "normal")
+            animaciones = request.form.get("animaciones", "si")
+            intensidad = request.form.get("intensidad", "normal")
+            acento = request.form.get("acento", "cyan")
+            if modo_rtx not in ["auto", "on", "off"]:
+                modo_rtx = "auto"
+            if modo_visual not in ["normal", "inmersivo", "rendimiento", "personalizado"]:
+                modo_visual = "normal"
+            if animaciones not in ["si", "no"]:
+                animaciones = "si"
+            if intensidad not in ["suave", "normal", "intensa"]:
+                intensidad = "normal"
+            if acento not in ["cyan", "violeta", "verde", "rojo"]:
+                acento = "cyan"
+
+            cambios = {
+                "preferencias.modo_rtx": modo_rtx,
+                "preferencias.modo_visual": modo_visual,
+                "preferencias.animaciones": animaciones,
+                "preferencias.intensidad": intensidad,
+                "preferencias.acento": acento,
+                "preferencias.efectos.particulas": request.form.get("particulas") == "on",
+                "preferencias.efectos.parallax": request.form.get("parallax") == "on",
+                "preferencias.efectos.brillo": request.form.get("brillo") == "on",
+                "preferencias.efectos.ripple": request.form.get("ripple") == "on",
+                "preferencias.efectos.cursor": request.form.get("cursor_gamer") == "on",
+                "preferencias.musica_activa": request.form.get("musica_activa") == "on",
+                "preferencias.mostrar_estado_online": request.form.get("mostrar_estado_online") == "on"
+            }
+            volumen = request.form.get("volumen_musica", "35")
+            cambios["preferencias.volumen_musica"] = max(0, min(int(volumen), 100)) if volumen.isdigit() else 35
+            usuarios.update_one({"_id": usuario["_id"]}, {"$set": cambios})
+            if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+                return jsonify(ok=True, message="Preferencias guardadas automáticamente.")
+            flash("Tus preferencias se guardaron correctamente.", "success")
+
+        elif accion == "subir_fondo":
+            archivo = request.files.get("fondo_personalizado")
+            try:
+                adjunto = guardar_adjunto(archivo)
+                if not adjunto or not (adjunto["tipo"].startswith("image/") or adjunto["tipo"].startswith("video/")):
+                    raise ValueError("El fondo debe ser una imagen o un video compatible.")
+                usuarios.update_one({"_id": usuario["_id"]}, {"$set": {"preferencias.fondo_personalizado": adjunto}})
+                flash("Tu fondo personalizado se guardó correctamente.", "success")
+            except ValueError as error:
+                flash(str(error), "error")
+
+        elif accion == "restaurar_fondo":
+            usuarios.update_one({"_id": usuario["_id"]}, {"$unset": {"preferencias.fondo_personalizado": ""}})
+            flash("Se restauró el fondo predeterminado de GAMEHUB.", "success")
+
+        elif accion == "subir_musica":
+            archivo = request.files.get("musica_personalizada")
+            try:
+                adjunto = guardar_adjunto(archivo)
+                if not adjunto or adjunto["tipo"] != "audio/mpeg":
+                    raise ValueError("Selecciona un archivo MP3.")
+                usuarios.update_one({"_id": usuario["_id"]}, {"$set": {
+                    "preferencias.musica": adjunto,
+                    "preferencias.musica_activa": True
+                }})
+                flash("Tu música se guardó correctamente.", "success")
+            except ValueError as error:
+                flash(str(error), "error")
+
+        elif accion == "quitar_musica":
+            usuarios.update_one({"_id": usuario["_id"]}, {"$unset": {"preferencias.musica": ""}, "$set": {"preferencias.musica_activa": False}})
+            flash("Se quitó la música personalizada.", "success")
+
+        return redirect(url_for("configuracion"))
+
+    usuario = usuarios.find_one({"_id": usuario["_id"]})
+    preferencias = usuario.get("preferencias", {})
+    return render_template("configuracion.html", preferencias=preferencias)
+
+
+# Administrar amistades, solicitudes, búsqueda y sugerencias de jugadores.
 @app.route("/amigos", methods=["GET", "POST"])
 @login_requerido
 def amigos():
     actual = usuarios.find_one({"_id": ObjectId(session["usuario_id"])})
     actual_id = str(actual["_id"])
+    vista = request.args.get("vista", "inicio")
+    vistas_validas = {"inicio", "solicitudes", "sugerencias", "todos", "buscar"}
+    if vista not in vistas_validas:
+        vista = "inicio"
 
     if request.method == "POST":
         accion = request.form.get("accion", "")
         otro_id = request.form.get("usuario_id", "")
+        vista_regreso = request.form.get("vista", "inicio")
+        if vista_regreso not in vistas_validas:
+            vista_regreso = "inicio"
 
         if not ObjectId.is_valid(otro_id) or otro_id == actual_id:
             flash("No se pudo completar la solicitud.", "error")
-            return redirect(url_for("amigos"))
+            return redirect(url_for("amigos", vista=vista_regreso))
 
         otro = usuarios.find_one({"_id": ObjectId(otro_id)})
         if not otro:
             flash("Ese usuario ya no existe.", "error")
-            return redirect(url_for("amigos"))
+            return redirect(url_for("amigos", vista=vista_regreso))
 
         mis_amigos = actual.get("amigos", [])
-
         if accion == "enviar":
-            if otro_id in mis_amigos:
+            privacidad = otro.get("privacidad_perfil", "Público")
+            if privacidad != "Público" and str(otro_id) not in mis_amigos:
+                flash("No puedes enviar una solicitud a este perfil.", "error")
+            elif otro_id in mis_amigos:
                 flash("Ya son amigos.", "info")
             elif solicitudes_amistad.find_one({"emisor_id": actual_id, "receptor_id": otro_id}):
                 flash("Ya enviaste una solicitud a este usuario.", "info")
             elif solicitudes_amistad.find_one({"emisor_id": otro_id, "receptor_id": actual_id}):
-                flash("Este usuario ya te envió una solicitud. Puedes aceptarla abajo.", "info")
+                flash("Este usuario ya te envió una solicitud. Puedes aceptarla en Solicitudes.", "info")
             else:
                 solicitudes_amistad.insert_one({
                     "emisor_id": actual_id,
@@ -691,58 +1052,98 @@ def amigos():
                     "estado": "pendiente",
                     "fecha": datetime.utcnow()
                 })
+                crear_notificacion(otro_id, "amistad", "Nueva solicitud de amistad", f"{actual.get('nombre', 'Un jugador')} quiere conectar contigo.", url_for("amigos", vista="solicitudes"), actual_id)
                 flash("Solicitud de amistad enviada.", "success")
 
         elif accion in ["aceptar", "rechazar"]:
             solicitud_id = request.form.get("solicitud_id", "")
             solicitud = solicitudes_amistad.find_one({"_id": ObjectId(solicitud_id)}) if ObjectId.is_valid(solicitud_id) else None
-
             if not solicitud or solicitud.get("receptor_id") != actual_id or solicitud.get("emisor_id") != otro_id:
                 flash("La solicitud ya no está disponible.", "error")
             elif accion == "aceptar":
                 usuarios.update_one({"_id": actual["_id"]}, {"$addToSet": {"amigos": otro_id}})
                 usuarios.update_one({"_id": otro["_id"]}, {"$addToSet": {"amigos": actual_id}})
                 solicitudes_amistad.delete_one({"_id": solicitud["_id"]})
+                crear_notificacion(otro_id, "amistad_aceptada", "Solicitud aceptada", f"{actual.get('nombre', 'Un jugador')} aceptó tu solicitud.", url_for("conversacion", amigo_id=actual_id), actual_id)
                 flash("Ahora son amigos.", "success")
             else:
                 solicitudes_amistad.delete_one({"_id": solicitud["_id"]})
                 flash("Solicitud rechazada.", "info")
 
-        return redirect(url_for("amigos"))
+        elif accion == "eliminar":
+            if otro_id in mis_amigos:
+                usuarios.update_one({"_id": actual["_id"]}, {"$pull": {"amigos": otro_id}})
+                usuarios.update_one({"_id": otro["_id"]}, {"$pull": {"amigos": actual_id}})
+                flash("La persona se eliminó de tu lista de amigos.", "success")
+            else:
+                flash("Esta persona ya no está en tu lista de amigos.", "info")
+
+        return redirect(url_for("amigos", vista=vista_regreso))
 
     termino = request.args.get("q", "").strip()[:40]
-    resultados = []
     if termino:
-        patron = re.escape(termino)
-        resultados = list(usuarios.find({
-            "nombre": {"$regex": patron, "$options": "i"},
-            "_id": {"$ne": actual["_id"]}
-        }, {"nombre": 1, "foto_perfil": 1, "descripcion": 1}).limit(20))
+        vista = "buscar"
 
-    ids_amigos = actual.get("amigos", [])
+    ids_amigos = [str(x) for x in actual.get("amigos", [])]
     ids_amigos_obj = [ObjectId(x) for x in ids_amigos if ObjectId.is_valid(x)]
-    lista_amigos = list(usuarios.find({"_id": {"$in": ids_amigos_obj}}, {"nombre": 1, "foto_perfil": 1}))
+    solicitudes_recibidas = list(solicitudes_amistad.find({"receptor_id": actual_id, "estado": "pendiente"}).sort("fecha", DESCENDING))
+    solicitudes_enviadas = list(solicitudes_amistad.find({"emisor_id": actual_id, "estado": "pendiente"}).sort("fecha", DESCENDING))
+    ids_recibidas = [s.get("emisor_id") for s in solicitudes_recibidas]
+    ids_enviadas = [s.get("receptor_id") for s in solicitudes_enviadas]
 
-    recibidas = list(solicitudes_amistad.find({"receptor_id": actual_id, "estado": "pendiente"}).sort("fecha", DESCENDING))
-    for solicitud in recibidas:
-        solicitud["emisor"] = usuarios.find_one({"_id": ObjectId(solicitud["emisor_id"])}, {"nombre": 1, "foto_perfil": 1})
+    proyeccion = {"password": 0, "correo": 0}
+    lista_amigos = list(usuarios.find({"_id": {"$in": ids_amigos_obj}}, proyeccion).sort("nombre", 1))
+    for amigo in lista_amigos:
+        amigo_id = str(amigo["_id"])
+        amigo["amigos_mutuos"] = len(set(ids_amigos).intersection(amigo.get("amigos", [])))
 
-    enviadas = list(solicitudes_amistad.find({"emisor_id": actual_id, "estado": "pendiente"}).sort("fecha", DESCENDING))
-    for solicitud in enviadas:
-        solicitud["receptor"] = usuarios.find_one({"_id": ObjectId(solicitud["receptor_id"])}, {"nombre": 1, "foto_perfil": 1})
+    for solicitud in solicitudes_recibidas:
+        solicitud["emisor"] = usuarios.find_one({"_id": ObjectId(solicitud["emisor_id"])}, proyeccion)
+    for solicitud in solicitudes_enviadas:
+        solicitud["receptor"] = usuarios.find_one({"_id": ObjectId(solicitud["receptor_id"])}, proyeccion)
 
-    ids_solicitudes_enviadas = [solicitud["receptor_id"] for solicitud in enviadas]
-    ids_solicitudes_recibidas = [solicitud["emisor_id"] for solicitud in recibidas]
+    filtro_visible = {"$or": [
+        {"privacidad_perfil": "Público"},
+        {"privacidad_perfil": {"$exists": False}}
+    ]}
+    filtro_base = {"_id": {"$ne": actual["_id"]}}
+    ids_bloqueados = set(ids_amigos + ids_recibidas + ids_enviadas)
+
+    personas_busqueda = []
+    if termino:
+        filtro_busqueda = {
+            "$and": [
+                filtro_base,
+                filtro_visible,
+                {"nombre": {"$regex": re.escape(termino), "$options": "i"}}
+            ]
+        }
+        personas_busqueda = list(usuarios.find(filtro_busqueda, proyeccion).sort("nombre", 1).limit(30))
+
+    filtro_sugerencias = {
+        "$and": [
+            filtro_base,
+            filtro_visible,
+            {"_id": {"$nin": [ObjectId(x) for x in ids_bloqueados if ObjectId.is_valid(x)]}}
+        ]
+    }
+    sugerencias = list(usuarios.find(filtro_sugerencias, proyeccion).sort("fecha", DESCENDING).limit(24))
+
+    for persona in sugerencias + personas_busqueda:
+        persona["amigos_mutuos"] = len(set(ids_amigos).intersection(persona.get("amigos", [])))
+
     return render_template(
         "amigos.html",
+        vista=vista,
         termino=termino,
-        resultados=resultados,
+        personas_busqueda=personas_busqueda,
+        sugerencias=sugerencias,
         lista_amigos=lista_amigos,
-        recibidas=recibidas,
-        enviadas=enviadas,
+        recibidas=solicitudes_recibidas,
+        enviadas=solicitudes_enviadas,
         ids_amigos=ids_amigos,
-        ids_solicitudes_enviadas=ids_solicitudes_enviadas,
-        ids_solicitudes_recibidas=ids_solicitudes_recibidas
+        ids_solicitudes_enviadas=ids_enviadas,
+        ids_solicitudes_recibidas=ids_recibidas
     )
 
 
@@ -755,14 +1156,22 @@ def mensajes():
     if request.method == "POST":
         nombre = request.form.get("amigo", "").strip()
         return redirect(url_for("amigos", q=nombre))
+    chats = base_datos["mensajes"]
     amigos = []
     for amigo_id in usuario.get("amigos", []):
         if ObjectId.is_valid(amigo_id):
-            amigo = usuarios.find_one({"_id": ObjectId(amigo_id)}, {"password": 0})
+            amigo = usuarios.find_one({"_id": ObjectId(amigo_id)}, {"password": 0, "correo": 0})
             if amigo:
+                clave = clave_conversacion(str(usuario["_id"]), amigo_id)
+                ultimo = chats.find_one({"conversacion": clave}, sort=[("fecha", DESCENDING)])
+                no_leidos = chats.count_documents({"conversacion": clave, "receptor": str(usuario["_id"]), "leido": False})
+                amigo["en_linea"] = usuario_en_linea(amigo)
+                amigo["ultimo_mensaje"] = (ultimo or {}).get("contenido") or ((ultimo or {}).get("adjunto") or {}).get("nombre") or "Sin mensajes todavía"
+                amigo["ultimo_mensaje_fecha"] = (ultimo or {}).get("fecha")
+                amigo["mensajes_no_leidos"] = no_leidos
                 amigos.append(amigo)
+    amigos.sort(key=lambda persona: persona.get("ultimo_mensaje_fecha") or datetime.min, reverse=True)
     return render_template("mensajes.html", amigos=amigos, cuenta=usuario)
-
 
 @app.route("/mensajes/<amigo_id>", methods=["GET", "POST"])
 @login_requerido
@@ -771,17 +1180,379 @@ def conversacion(amigo_id):
         abort(404)
     usuario = usuarios.find_one({"_id": ObjectId(session["usuario_id"])})
     amigo = usuarios.find_one({"_id": ObjectId(amigo_id)}, {"password": 0})
-    if not amigo or amigo_id not in usuario.get("amigos", []):
+    if not puede_chatear(usuario, amigo):
         abort(404)
-    clave = "_".join(sorted([str(usuario["_id"]), amigo_id]))
+    clave = clave_conversacion(str(usuario["_id"]), amigo_id)
     chats = base_datos["mensajes"]
     if request.method == "POST":
         texto = request.form.get("contenido", "").strip()
-        if texto and len(texto) <= 1000:
-            chats.insert_one({"conversacion": clave, "emisor": str(usuario["_id"]), "receptor": amigo_id, "contenido": texto, "fecha": datetime.utcnow()})
+        if texto and len(texto) <= 2000:
+            chats.insert_one({"conversacion": clave, "emisor": str(usuario["_id"]), "receptor": amigo_id, "contenido": texto, "adjunto": None, "fecha": datetime.utcnow(), "leido": False})
+            crear_notificacion(amigo_id, "mensaje", "Nuevo mensaje", f"{usuario.get('nombre', 'Un jugador')} te envió un mensaje.", url_for("conversacion", amigo_id=str(usuario["_id"])), str(usuario["_id"]))
         return redirect(url_for("conversacion", amigo_id=amigo_id))
     historial = list(chats.find({"conversacion": clave}).sort("fecha", 1).limit(200))
-    return render_template("conversacion.html", amigo=amigo, historial=historial, cuenta=usuario)
+    historial_ids = [str(m["_id"]) for m in historial]
+    fondo_chat_actual = usuario.get("preferencias", {}).get("fondos_chats", {}).get(amigo_id)
+    return render_template("conversacion.html", amigo=amigo, historial=historial, cuenta=usuario, ultimo_mensaje=historial_ids[-1] if historial_ids else "", fondo_chat_actual=fondo_chat_actual, amigo_en_linea=usuario_en_linea(amigo), turn_url=os.environ.get("TURN_URL", ""), turn_username=os.environ.get("TURN_USERNAME", ""), turn_credential=os.environ.get("TURN_CREDENTIAL", ""))
+
+
+# Seguridad de cuenta: cambio de contraseña y cierre de otras sesiones.
+@app.route("/cuenta/seguridad", methods=["POST"])
+@login_requerido
+def actualizar_seguridad():
+    usuario = usuarios.find_one({"_id": ObjectId(session["usuario_id"])})
+    actual = request.form.get("password_actual", "")
+    nueva = request.form.get("password_nueva", "")
+    if not check_password_hash(usuario.get("password", ""), actual):
+        flash("La contraseña actual no coincide.", "error")
+        return redirect(url_for("configuracion"))
+    if len(nueva) < 8:
+        flash("La nueva contraseña debe tener al menos 8 caracteres.", "error")
+        return redirect(url_for("configuracion"))
+    usuarios.update_one({"_id": usuario["_id"]}, {"$set": {"password": generate_password_hash(nueva)}, "$inc": {"version_sesion": 1}})
+    session.clear()
+    flash("Contraseña actualizada. Inicia sesión nuevamente.", "success")
+    return redirect(url_for("login"))
+
+
+@app.route("/cuenta/sesiones/cerrar", methods=["POST"])
+@login_requerido
+def cerrar_otras_sesiones():
+    usuario_id = ObjectId(session["usuario_id"])
+    usuarios.update_one({"_id": usuario_id}, {"$inc": {"version_sesion": 1}})
+    session.clear()
+    flash("Se cerraron las sesiones anteriores. Inicia sesión de nuevo.", "success")
+    return redirect(url_for("login"))
+
+
+# Notificaciones, publicaciones guardadas y grupos de la comunidad.
+@app.route("/notificaciones")
+@login_requerido
+def ver_notificaciones():
+    uid = str(usuario_actual()["_id"])
+    lista = list(notificaciones.find({"receptor_id": uid}).sort("fecha", DESCENDING).limit(100))
+    notificaciones.update_many({"receptor_id": uid, "leida": False}, {"$set": {"leida": True}})
+    return render_template("notificaciones.html", lista=lista)
+
+
+@app.route("/api/notificaciones")
+@login_requerido
+def api_notificaciones():
+    uid = str(usuario_actual()["_id"])
+    lista = list(notificaciones.find({"receptor_id": uid, "leida": False}).sort("fecha", DESCENDING).limit(8))
+    return jsonify({"pendientes": notificaciones.count_documents({"receptor_id": uid, "leida": False}), "items": [{"titulo": n.get("titulo"), "texto": n.get("texto"), "enlace": n.get("enlace"), "fecha": n.get("fecha").isoformat() if n.get("fecha") else ""} for n in lista]})
+
+
+@app.route("/publicaciones/<post_id>/guardar", methods=["POST"])
+@login_requerido
+def guardar_publicacion(post_id):
+    if not ObjectId.is_valid(post_id):
+        abort(404)
+    post = publicaciones.find_one({"_id": ObjectId(post_id), "visibilidad": "Público"})
+    usuario = usuario_actual()
+    if not post:
+        abort(404)
+    guardados = [str(x) for x in usuario.get("guardados", [])]
+    if post_id in guardados:
+        usuarios.update_one({"_id": usuario["_id"]}, {"$pull": {"guardados": post_id}})
+        flash("Publicación quitada de guardados.", "info")
+    else:
+        usuarios.update_one({"_id": usuario["_id"]}, {"$addToSet": {"guardados": post_id}})
+        flash("Publicación guardada.", "success")
+    return redirect(request.referrer or url_for("guardados"))
+
+
+@app.route("/guardados")
+@login_requerido
+def guardados():
+    usuario = usuario_actual()
+    ids = [ObjectId(x) for x in usuario.get("guardados", []) if ObjectId.is_valid(str(x))]
+    lista = list(publicaciones.find({"_id": {"$in": ids}, "visibilidad": "Público"}).sort("fecha", DESCENDING))
+    return render_template("guardados.html", publicaciones=lista)
+
+
+@app.route("/grupos", methods=["GET", "POST"])
+@login_requerido
+def lista_grupos():
+    usuario = usuario_actual()
+    uid = str(usuario["_id"])
+    if request.method == "POST":
+        nombre = request.form.get("nombre", "").strip()
+        descripcion = request.form.get("descripcion", "").strip()[:300]
+        privacidad = request.form.get("privacidad", "Público")
+        tema = request.form.get("tema", "General")
+        if not nombre or len(nombre) > 60 or privacidad not in ["Público", "Privado"] or tema not in ["Juego", "Franquicia", "Género", "General"]:
+            flash("Revisa el nombre, tema y privacidad del grupo.", "error")
+        else:
+            existente = grupos.find_one({"nombre_normalizado": nombre.casefold()})
+            if existente:
+                flash("Ya existe un grupo con ese nombre.", "error")
+            else:
+                grupos.insert_one({"nombre": nombre, "nombre_normalizado": nombre.casefold(), "descripcion": descripcion, "tema": tema, "privacidad": privacidad, "creador_id": uid, "miembros": [uid], "moderadores": [uid], "fecha": datetime.utcnow()})
+                flash("Grupo creado correctamente.", "success")
+        return redirect(url_for("lista_grupos"))
+    mis_grupos = list(grupos.find({"miembros": uid}).sort("fecha", DESCENDING).limit(50))
+    publicos = list(grupos.find({"privacidad": "Público", "miembros": {"$ne": uid}}).sort("fecha", DESCENDING).limit(50))
+    return render_template("grupos.html", mis_grupos=mis_grupos, publicos=publicos)
+
+
+@app.route("/grupos/<grupo_id>", methods=["GET", "POST"])
+@login_requerido
+def detalle_grupo(grupo_id):
+    if not ObjectId.is_valid(grupo_id):
+        abort(404)
+    grupo = grupos.find_one({"_id": ObjectId(grupo_id)})
+    if not grupo:
+        abort(404)
+    usuario = usuario_actual()
+    uid = str(usuario["_id"])
+    miembro = uid in grupo.get("miembros", [])
+    moderadores = grupo.get("moderadores", [grupo.get("creador_id")])
+    es_moderador = uid in moderadores or uid == grupo.get("creador_id")
+    es_creador = uid == grupo.get("creador_id")
+    if grupo.get("privacidad") == "Privado" and not miembro:
+        abort(403)
+    if request.method == "POST":
+        accion = request.form.get("accion", "")
+        if accion == "unirse" and not miembro and grupo.get("privacidad") == "Público":
+            grupos.update_one({"_id": grupo["_id"]}, {"$addToSet": {"miembros": uid}})
+            flash("Te uniste al grupo.", "success")
+        elif accion == "salir" and miembro and not es_creador:
+            grupos.update_one({"_id": grupo["_id"]}, {"$pull": {"miembros": uid, "moderadores": uid}})
+            flash("Saliste del grupo.", "info")
+        elif accion == "publicar" and miembro:
+            contenido = request.form.get("contenido", "").strip()[:1200]
+            try:
+                adjunto = guardar_adjunto(request.files.get("adjunto"))
+                if (contenido or adjunto) and len(contenido) <= 1200:
+                    publicaciones_grupo.insert_one({"grupo_id": grupo_id, "usuario_id": uid, "autor": usuario.get("nombre", "Jugador"), "contenido": contenido, "adjunto": adjunto, "fecha": datetime.utcnow(), "comentarios": []})
+                    flash("Publicación compartida en el grupo.", "success")
+                else:
+                    flash("Escribe algo o adjunta un archivo.", "error")
+            except ValueError as error:
+                flash(str(error), "error")
+        elif accion == "comentar" and miembro:
+            post_id = request.form.get("post_id", "")
+            texto = request.form.get("contenido", "").strip()
+            post = publicaciones_grupo.find_one({"_id": ObjectId(post_id), "grupo_id": grupo_id}) if ObjectId.is_valid(post_id) else None
+            if post and texto and len(texto) <= 500:
+                nuevo = {"id": str(ObjectId()), "usuario_id": uid, "autor": usuario.get("nombre", "Jugador"), "contenido": texto, "fecha": datetime.utcnow()}
+                publicaciones_grupo.update_one({"_id": post["_id"]}, {"$push": {"comentarios": nuevo}})
+                crear_notificacion(post.get("usuario_id"), "grupo", "Comentario en tu grupo", f"{usuario.get('nombre', 'Un jugador')} respondió en una publicación.", url_for("detalle_grupo", grupo_id=grupo_id), uid)
+        elif accion == "eliminar_publicacion" and es_moderador:
+            post_id = request.form.get("post_id", "")
+            if ObjectId.is_valid(post_id):
+                publicaciones_grupo.delete_one({"_id": ObjectId(post_id), "grupo_id": grupo_id})
+                flash("Publicación eliminada por moderación.", "success")
+        elif accion == "cambiar_moderador" and es_creador:
+            objetivo = request.form.get("usuario_id", "")
+            if objetivo in grupo.get("miembros", []) and objetivo != grupo.get("creador_id"):
+                if objetivo in moderadores:
+                    grupos.update_one({"_id": grupo["_id"]}, {"$pull": {"moderadores": objetivo}})
+                    flash("Se retiraron los permisos de moderación.", "info")
+                else:
+                    grupos.update_one({"_id": grupo["_id"]}, {"$addToSet": {"moderadores": objetivo}})
+                    flash("Se asignaron permisos de moderación.", "success")
+        elif accion == "eliminar_grupo" and es_creador:
+            publicaciones_grupo.delete_many({"grupo_id": grupo_id})
+            grupos.delete_one({"_id": grupo["_id"]})
+            flash("El grupo y sus publicaciones fueron eliminados.", "success")
+            return redirect(url_for("lista_grupos"))
+        return redirect(url_for("detalle_grupo", grupo_id=grupo_id))
+    grupo["miembro_count"] = len(grupo.get("miembros", []))
+    posts = list(publicaciones_grupo.find({"grupo_id": grupo_id}).sort("fecha", DESCENDING).limit(50)) if miembro or grupo.get("privacidad") == "Público" else []
+    ids_miembros = [ObjectId(x) for x in grupo.get("miembros", []) if ObjectId.is_valid(x)]
+    miembros_detalle = list(usuarios.find({"_id": {"$in": ids_miembros}}, {"password": 0, "correo": 0}).sort("nombre", 1))
+    return render_template("grupo_detalle.html", grupo=grupo, posts=posts, miembro=miembro, es_moderador=es_moderador, es_creador=es_creador, moderadores=moderadores, miembros_detalle=miembros_detalle)
+
+
+@app.route("/api/presencia/heartbeat", methods=["POST"])
+@login_requerido
+def presencia_heartbeat():
+    usuario = usuario_actual()
+    usuarios.update_one({"_id": usuario["_id"]}, {"$set": {"ultima_conexion": datetime.utcnow()}})
+    return jsonify(ok=True)
+
+
+@app.route("/api/presencia/<usuario_id>")
+@login_requerido
+def api_presencia(usuario_id):
+    if not ObjectId.is_valid(usuario_id):
+        abort(404)
+    actual = usuario_actual()
+    persona = usuarios.find_one({"_id": ObjectId(usuario_id)}, {"ultima_conexion": 1, "preferencias.mostrar_estado_online": 1})
+    if not persona or not (es_amigo(actual, usuario_id) or str(actual["_id"]) == usuario_id):
+        abort(403)
+    privacidad_visible = persona.get("preferencias", {}).get("mostrar_estado_online", True) is not False
+    ultima = persona.get("ultima_conexion") if privacidad_visible else None
+    return jsonify(en_linea=usuario_en_linea(persona), visible=privacidad_visible, ultima_conexion=ultima.isoformat() if ultima else None)
+
+
+@app.route("/api/mensajes/<amigo_id>", methods=["GET", "POST"])
+@login_requerido
+def api_chat(amigo_id):
+    if not ObjectId.is_valid(amigo_id):
+        abort(404)
+    usuario = usuario_actual()
+    amigo = usuarios.find_one({"_id": ObjectId(amigo_id)}, {"password": 0})
+    if not puede_chatear(usuario, amigo):
+        abort(403)
+    chats = base_datos["mensajes"]
+    clave = clave_conversacion(usuario["_id"], amigo_id)
+    if request.method == "POST":
+        texto = request.form.get("contenido", "").strip()[:2000]
+        archivo = request.files.get("adjunto")
+        adjunto = None
+        if archivo and archivo.filename:
+            try:
+                adjunto = guardar_adjunto(archivo)
+            except ValueError as error:
+                return jsonify(ok=False, message=str(error)), 400
+            if request.form.get("nota_voz") == "si" and adjunto and adjunto.get("tipo") == "video/webm":
+                # La grabación WEBM de MediaRecorder contiene audio, no video.
+                # También se corrige el MIME dentro del Base64 para que el navegador lo reproduzca.
+                adjunto["tipo"] = "audio/webm"
+                adjunto["datos"] = adjunto["datos"].replace(
+                    "data:video/webm;base64,", "data:audio/webm;base64,", 1
+                )
+        if not texto and not adjunto:
+            return jsonify(ok=False, message="Escribe un mensaje o adjunta un archivo."), 400
+        respuesta_a = request.form.get("responder_a", "")
+        cita = None
+        if ObjectId.is_valid(respuesta_a):
+            original = chats.find_one({"_id": ObjectId(respuesta_a), "conversacion": clave})
+            if original:
+                cita = {"id": respuesta_a, "autor": "Tú" if original.get("emisor") == str(usuario["_id"]) else amigo.get("nombre", "Jugador"), "contenido": (original.get("contenido") or original.get("adjunto", {}).get("nombre", "Archivo adjunto"))[:180]}
+        nuevo = {"conversacion": clave, "emisor": str(usuario["_id"]), "receptor": amigo_id, "contenido": texto, "adjunto": adjunto, "reply_to": cita, "fecha": datetime.utcnow(), "leido": False}
+        resultado = chats.insert_one(nuevo)
+        crear_notificacion(amigo_id, "mensaje", "Nuevo mensaje", f"{usuario.get('nombre', 'Un jugador')} te envió un mensaje.", url_for("conversacion", amigo_id=str(usuario["_id"])), str(usuario["_id"]))
+        nuevo["id"] = str(resultado.inserted_id)
+        nuevo["fecha"] = nuevo["fecha"].isoformat()
+        nuevo["reply_to"] = cita
+        return jsonify(ok=True, mensaje=nuevo), 201
+
+    after = request.args.get("after", "")
+    consulta = {"conversacion": clave}
+    if after and ObjectId.is_valid(after):
+        consulta["_id"] = {"$gt": ObjectId(after)}
+    lista = list(chats.find(consulta).sort("_id", 1).limit(100))
+    chats.update_many({"conversacion": clave, "receptor": str(usuario["_id"]), "leido": False}, {"$set": {"leido": True}})
+    serializados = []
+    for m in lista:
+        serializados.append({"id": str(m["_id"]), "emisor": m.get("emisor"), "contenido": m.get("contenido", ""), "adjunto": m.get("adjunto"), "reply_to": m.get("reply_to"), "fecha": m.get("fecha").isoformat() if m.get("fecha") else ""})
+    return jsonify(mensajes=serializados)
+
+
+@app.route("/api/mensajes/<amigo_id>/fondo", methods=["POST"])
+@login_requerido
+def fondo_chat(amigo_id):
+    if not ObjectId.is_valid(amigo_id):
+        abort(404)
+    usuario = usuario_actual()
+    amigo = usuarios.find_one({"_id": ObjectId(amigo_id)})
+    if not puede_chatear(usuario, amigo):
+        abort(403)
+    archivo = request.files.get("fondo_chat")
+    try:
+        adjunto = guardar_adjunto(archivo)
+        if not adjunto or not adjunto["tipo"].startswith("image/"):
+            raise ValueError("El fondo del chat debe ser una imagen.")
+        usuarios.update_one({"_id": usuario["_id"]}, {"$set": {f"preferencias.fondos_chats.{amigo_id}": adjunto["datos"]}})
+        flash("El fondo de esta conversación se actualizó para tu cuenta.", "success")
+    except ValueError as error:
+        flash(str(error), "error")
+    return redirect(url_for("conversacion", amigo_id=amigo_id))
+
+
+@app.route("/api/comunidad/pulso")
+@login_requerido
+def api_pulso_comunidad():
+    ultimo = publicaciones.find({"visibilidad": "Público"}).sort("_id", DESCENDING).limit(1)
+    post = next(iter(ultimo), None)
+    return jsonify(ultimo_id=str(post["_id"]) if post else "")
+
+
+@app.route("/api/llamadas/<amigo_id>", methods=["GET", "POST"])
+@login_requerido
+def api_llamadas(amigo_id):
+    if not ObjectId.is_valid(amigo_id):
+        abort(404)
+    usuario = usuario_actual()
+    amigo = usuarios.find_one({"_id": ObjectId(amigo_id)}, {"password": 0})
+    if not puede_chatear(usuario, amigo):
+        abort(403)
+    uid = str(usuario["_id"])
+    if request.method == "POST":
+        datos = request.get_json(silent=True) or {}
+        accion = datos.get("accion")
+        llamada_id = datos.get("llamada_id", "")
+        if accion == "iniciar":
+            activa = llamadas.find_one({"$or": [{"emisor_id": uid, "receptor_id": amigo_id}, {"emisor_id": amigo_id, "receptor_id": uid}], "estado": {"$in": ["sonando", "activa"]}, "actualizada": {"$gte": datetime.utcnow() - timedelta(minutes=2)}})
+            if activa:
+                return jsonify(ok=False, message="Ya existe una llamada en curso.", llamada_id=str(activa["_id"])), 409
+            llamada = {"emisor_id": uid, "receptor_id": amigo_id, "modo": "video" if datos.get("modo") == "video" else "audio", "estado": "sonando", "creada": datetime.utcnow(), "actualizada": datetime.utcnow()}
+            nueva = llamadas.insert_one(llamada)
+            llamada_id = str(nueva.inserted_id)
+            crear_notificacion(amigo_id, "llamada", "Llamada entrante", f"{usuario.get('nombre', 'Un jugador')} te está llamando.", url_for("conversacion", amigo_id=uid), uid)
+            return jsonify(ok=True, llamada_id=llamada_id, modo=llamada["modo"]), 201
+        if not ObjectId.is_valid(llamada_id):
+            return jsonify(ok=False, message="La llamada ya no está disponible."), 404
+        llamada = llamadas.find_one({"_id": ObjectId(llamada_id), "$or": [{"emisor_id": uid, "receptor_id": amigo_id}, {"emisor_id": amigo_id, "receptor_id": uid}]})
+        if not llamada:
+            return jsonify(ok=False, message="No tienes acceso a esta llamada."), 403
+        otro_id = llamada["receptor_id"] if llamada["emisor_id"] == uid else llamada["emisor_id"]
+        if accion == "senal":
+            tipo = datos.get("tipo")
+            if tipo not in ["offer", "answer", "ice", "accept", "decline", "end"]:
+                return jsonify(ok=False, message="Señal no válida."), 400
+            payload = datos.get("payload")
+            senales_llamada.insert_one({"llamada_id": llamada_id, "de_id": uid, "para_id": otro_id, "tipo": tipo, "payload": payload, "fecha": datetime.utcnow()})
+            if tipo == "accept":
+                llamadas.update_one({"_id": llamada["_id"]}, {"$set": {"estado": "activa", "actualizada": datetime.utcnow()}})
+            elif tipo in ["decline", "end"]:
+                llamadas.update_one({"_id": llamada["_id"]}, {"$set": {"estado": "finalizada", "finalizada": datetime.utcnow(), "actualizada": datetime.utcnow()}})
+            return jsonify(ok=True)
+        return jsonify(ok=False, message="Acción no válida."), 400
+
+    uid_otro = amigo_id
+    hace_dos_minutos = datetime.utcnow() - timedelta(minutes=2)
+    activa = llamadas.find_one({"$or": [{"emisor_id": uid, "receptor_id": uid_otro}, {"emisor_id": uid_otro, "receptor_id": uid}], "estado": {"$in": ["sonando", "activa"]}, "actualizada": {"$gte": hace_dos_minutos}}, sort=[("actualizada", DESCENDING)])
+    if activa:
+        llamadas.update_one({"_id": activa["_id"]}, {"$set": {"actualizada": datetime.utcnow()}})
+    after = request.args.get("after", "")
+    llamada_consultada = request.args.get("llamada_id", "")
+    consulta = {"para_id": uid, "de_id": uid_otro, "fecha": {"$gte": hace_dos_minutos}}
+    if ObjectId.is_valid(llamada_consultada):
+        consulta["llamada_id"] = llamada_consultada
+    elif activa:
+        consulta["llamada_id"] = str(activa["_id"])
+    else:
+        consulta["llamada_id"] = "__sin_llamada_activa__"
+    if after and ObjectId.is_valid(after):
+        consulta["_id"] = {"$gt": ObjectId(after)}
+    senales = list(senales_llamada.find(consulta).sort("_id", 1).limit(50))
+    respuesta = [{"id": str(x["_id"]), "llamada_id": x["llamada_id"], "tipo": x["tipo"], "payload": x.get("payload")} for x in senales]
+    return jsonify(llamada={"id": str(activa["_id"]), "emisor_id": activa["emisor_id"], "modo": activa.get("modo", "audio"), "estado": activa.get("estado")} if activa else None, senales=respuesta)
+
+
+@app.route("/admin/intro", methods=["POST"])
+@admin_requerido
+def administrar_intro():
+    archivo = request.files.get("intro_video")
+    accion = request.form.get("accion", "subir")
+    if accion == "quitar":
+        configuracion_sitio.update_one({"_id": "global"}, {"$unset": {"intro_video": ""}}, upsert=True)
+        flash("Se quitó la presentación de entrada.", "success")
+    elif archivo and archivo.filename:
+        try:
+            adjunto = guardar_adjunto(archivo)
+            if not adjunto or adjunto.get("tipo") not in ["video/mp4", "video/webm", "video/quicktime"]:
+                raise ValueError("La presentación debe ser un video MP4, WEBM o MOV de hasta 5 MB.")
+            configuracion_sitio.update_one({"_id": "global"}, {"$set": {"intro_video": adjunto}}, upsert=True)
+            flash("La presentación de entrada se actualizó.", "success")
+        except ValueError as error:
+            flash(str(error), "error")
+    return redirect(url_for("configuracion"))
 
 
 # API para consultar y administrar el catálogo en formato JSON
@@ -823,6 +1594,32 @@ def api_videojuego(id):
         return jsonify({"id": id, **limpio})
     videojuegos.delete_one({"_id": juego["_id"]})
     return jsonify({"mensaje": "Videojuego eliminado."})
+
+
+@app.after_request
+def cabeceras_seguridad(respuesta):
+    respuesta.headers.setdefault("X-Content-Type-Options", "nosniff")
+    respuesta.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    respuesta.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    respuesta.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()")
+    if request.is_secure:
+        respuesta.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return respuesta
+
+
+@app.before_request
+def revisar_origen_solicitudes():
+    if request.method != "POST":
+        return None
+    origen = request.headers.get("Origin")
+    if not origen:
+        return None
+    from urllib.parse import urlparse
+    origen_host = urlparse(origen).netloc.lower()
+    host_actual = request.host.lower()
+    if origen_host and origen_host != host_actual:
+        abort(403)
+    return None
 
 
 @app.errorhandler(403)

@@ -1,0 +1,4 @@
+{% extends 'base.html' %}{% block title %}GAMEHUB | Notificaciones{% endblock %}{% block content %}
+<section class="page-intro"><div class="eyebrow">ACTIVIDAD</div><h1>Notifica<span>ciones</span></h1><p>Solicitudes, mensajes y actividad reciente de tu comunidad.</p></section>
+<section class="panel gh-list-panel">{% for item in lista %}<a class="gh-notification-row" href="{{ item.get('enlace') or url_for('inicio') }}"><span class="gh-notification-icon">{% if item.tipo == 'mensaje' %}✉{% elif item.tipo == 'amistad' %}♧{% elif item.tipo == 'llamada' %}☎{% else %}✦{% endif %}</span><span><strong>{{ item.titulo }}</strong><small>{{ item.texto }}</small></span><time>{{ item.fecha.strftime('%d/%m/%Y %H:%M') if item.fecha else '' }}</time></a>{% else %}<div class="empty-state compact"><p>No tienes notificaciones por ahora.</p></div>{% endfor %}</section>
+{% endblock %}

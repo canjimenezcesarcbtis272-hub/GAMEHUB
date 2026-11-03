@@ -1,0 +1,137 @@
+{% extends 'base.html' %}
+{% block title %}GameHub | Ajustes de perfil{% endblock %}
+{% block content %}
+<section class="page-intro gh-settings-intro">
+  <div class="eyebrow">PERSONALIZA TU CUENTA</div>
+  <h1>Ajustes <span>de experiencia</span></h1>
+  <p>Configura la apariencia, los efectos y el ambiente de tu espacio en GAMEHUB.</p>
+  <a class="back-link" href="{{ url_for('perfil') }}">← Volver a mi perfil</a>
+</section>
+
+<div class="gh-settings-layout">
+  <form method="post" class="panel gh-settings-panel gh-autosave-form" data-autosave-form>
+    <input type="hidden" name="accion" value="guardar_visual">
+    <div class="gh-settings-heading"><div><div class="eyebrow">APARIENCIA</div><h2>Estilo visual</h2><p>El fondo original de GAMEHUB se conserva como base.</p></div><span class="gh-settings-icon">✧</span></div>
+
+    <div class="gh-settings-grid">
+      <label>Modo de efectos
+        <select name="modo_visual">
+          <option value="normal" {% if preferencias.get('modo_visual','normal') == 'normal' %}selected{% endif %}>Normal</option>
+          <option value="inmersivo" {% if preferencias.get('modo_visual') == 'inmersivo' %}selected{% endif %}>Inmersivo</option>
+          <option value="rendimiento" {% if preferencias.get('modo_visual') == 'rendimiento' %}selected{% endif %}>Rendimiento</option>
+          <option value="personalizado" {% if preferencias.get('modo_visual') == 'personalizado' %}selected{% endif %}>Personalizado</option>
+        </select>
+      </label>
+      <label class="gh-rtx-setting">Modo RTX visual
+        <select name="modo_rtx" aria-describedby="gh-rtx-description">
+          <option value="auto" {% if preferencias.get('modo_rtx','auto') == 'auto' %}selected{% endif %}>Automático</option>
+          <option value="on" {% if preferencias.get('modo_rtx') == 'on' %}selected{% endif %}>Activado</option>
+          <option value="off" {% if preferencias.get('modo_rtx') == 'off' %}selected{% endif %}>Desactivado</option>
+        </select>
+      </label>
+      <label>Intensidad de efectos
+        <select name="intensidad">
+          <option value="suave" {% if preferencias.get('intensidad') == 'suave' %}selected{% endif %}>Suave</option>
+          <option value="normal" {% if preferencias.get('intensidad','normal') == 'normal' %}selected{% endif %}>Normal</option>
+          <option value="intensa" {% if preferencias.get('intensidad') == 'intensa' %}selected{% endif %}>Intensa</option>
+        </select>
+      </label>
+      <label>Color de acento
+        <select name="acento">
+          <option value="cyan" {% if preferencias.get('acento','cyan') == 'cyan' %}selected{% endif %}>Azul neón</option>
+          <option value="violeta" {% if preferencias.get('acento') == 'violeta' %}selected{% endif %}>Violeta</option>
+          <option value="verde" {% if preferencias.get('acento') == 'verde' %}selected{% endif %}>Verde</option>
+          <option value="rojo" {% if preferencias.get('acento') == 'rojo' %}selected{% endif %}>Rojo</option>
+        </select>
+      </label>
+      <label>Animaciones
+        <select name="animaciones">
+          <option value="si" {% if preferencias.get('animaciones','si') == 'si' %}selected{% endif %}>Activadas</option>
+          <option value="no" {% if preferencias.get('animaciones') == 'no' %}selected{% endif %}>Reducidas</option>
+        </select>
+      </label>
+    </div>
+
+    <p class="gh-rtx-description" id="gh-rtx-description">Activa efectos gráficos web avanzados cuando el navegador los admite. No es ray tracing físico de NVIDIA.</p>
+    <div class="gh-settings-divider"></div>
+    <h3>Efectos individuales</h3>
+    <div class="gh-toggle-grid">
+      {% set efectos = preferencias.get('efectos', {}) %}
+      <label class="gh-setting-check"><input type="checkbox" name="particulas" {% if efectos.get('particulas') %}checked{% endif %}><span><strong>Partículas ambientales</strong><small>Pequeños puntos de luz en el fondo.</small></span></label>
+      <label class="gh-setting-check"><input type="checkbox" name="parallax" {% if efectos.get('parallax') %}checked{% endif %}><span><strong>Parallax</strong><small>Movimiento ligero del fondo con el cursor.</small></span></label>
+      <label class="gh-setting-check"><input type="checkbox" name="brillo" {% if efectos.get('brillo', True) %}checked{% endif %}><span><strong>Brillos neón</strong><small>Resplandor en tarjetas y paneles.</small></span></label>
+      <label class="gh-setting-check"><input type="checkbox" name="ripple" {% if efectos.get('ripple', True) %}checked{% endif %}><span><strong>Ondas al pulsar</strong><small>Pequeño efecto al presionar botones.</small></span></label>
+      <label class="gh-setting-check"><input type="checkbox" name="cursor_gamer" {% if efectos.get('cursor') %}checked{% endif %}><span><strong>Cursor gamer</strong><small>Destello discreto alrededor del puntero.</small></span></label>
+    </div>
+
+    <div class="gh-settings-divider"></div>
+    <h3>Privacidad y actividad</h3>
+    <label class="gh-setting-check"><input type="checkbox" name="mostrar_estado_online" {% if preferencias.get('mostrar_estado_online', true) %}checked{% endif %}><span><strong>Mostrar mi estado en línea</strong><small>Permite que tus amigos vean si estás disponible.</small></span></label>
+    <div class="gh-settings-divider"></div>
+    <h3>Música ambiental</h3>
+    <label class="gh-setting-check"><input type="checkbox" name="musica_activa" {% if preferencias.get('musica_activa') %}checked{% endif %} {% if not preferencias.get('musica') %}disabled{% endif %}><span><strong>Activar música al entrar</strong><small>El navegador puede solicitar una interacción antes de reproducir audio.</small></span></label>
+    <label class="gh-volume-setting">Volumen de música <input type="range" name="volumen_musica" min="0" max="100" value="{{ preferencias.get('volumen_musica', 35) }}"></label>
+    <p class="gh-autosave-status" data-autosave-status role="status" aria-live="polite">Los cambios se guardan automáticamente.</p>
+  </form>
+
+  <section class="panel gh-settings-panel">
+    <div class="gh-settings-heading"><div><div class="eyebrow">FONDO</div><h2>Tu ambiente visual</h2><p>Elige un fondo propio sin sustituir los efectos de GAMEHUB.</p></div><span class="gh-settings-icon">▧</span></div>
+    {% if preferencias.get('fondo_personalizado') %}
+      <div class="gh-current-file"><span>✓</span><div><strong>Fondo personalizado activo</strong><small>{{ preferencias.fondo_personalizado.nombre }}</small></div></div>
+    {% else %}
+      <div class="gh-default-background-preview"><span>GAMEHUB</span><small>Fondo predeterminado</small></div>
+    {% endif %}
+    <form method="post" enctype="multipart/form-data" class="gh-upload-form gh-auto-upload" data-auto-upload>
+      <input type="hidden" name="accion" value="subir_fondo">
+      <span class="gh-field-title">Fondo personalizado</span>
+      <label class="gh-file-picker" for="fondo-personalizado-input">
+        <span class="gh-file-picker-button">Elegir imagen o video</span>
+        <span class="gh-file-picker-name" data-file-name>Sin archivo seleccionado</span>
+        <input id="fondo-personalizado-input" type="file" name="fondo_personalizado" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime" required data-file-picker>
+      </label>
+      <small class="muted">PNG, JPG, WEBP, GIF, MP4, WEBM y MOV. Máximo 5 MB. Se guardará al seleccionarlo.</small>
+      <p class="gh-upload-status" data-upload-status role="status" aria-live="polite"></p>
+    </form>
+    {% if preferencias.get('fondo_personalizado') %}
+      <form method="post"><input type="hidden" name="accion" value="restaurar_fondo"><button class="button secondary" type="submit">Restaurar fondo predeterminado</button></form>
+    {% endif %}
+  </section>
+
+  <section class="panel gh-settings-panel">
+    <div class="gh-settings-heading"><div><div class="eyebrow">AUDIO</div><h2>Música personalizada</h2><p>Agrega una pista MP3 para acompañar tu navegación.</p></div><span class="gh-settings-icon">♫</span></div>
+    {% if preferencias.get('musica') %}
+      <div class="gh-current-file"><span>♫</span><div><strong>{{ preferencias.musica.nombre }}</strong><small>Tu pista está guardada en tu cuenta.</small></div></div>
+      <form method="post"><input type="hidden" name="accion" value="quitar_musica"><button class="button danger tiny" type="submit">Quitar música</button></form>
+    {% else %}
+      <div class="gh-empty-music">Todavía no has agregado una canción.</div>
+    {% endif %}
+    <form method="post" enctype="multipart/form-data" class="gh-upload-form gh-auto-upload" data-auto-upload>
+      <input type="hidden" name="accion" value="subir_musica">
+      <span class="gh-field-title">Archivo MP3</span>
+      <label class="gh-file-picker" for="musica-personalizada-input">
+        <span class="gh-file-picker-button">{% if preferencias.get('musica') %}Cambiar canción{% else %}Elegir canción{% endif %}</span>
+        <span class="gh-file-picker-name" data-file-name>Sin archivo seleccionado</span>
+        <input id="musica-personalizada-input" type="file" name="musica_personalizada" accept="audio/mpeg,.mp3" required data-file-picker>
+      </label>
+      <small class="muted">Solo MP3. Máximo 5 MB. Sube archivos que tengas derecho a utilizar. Se guardará al seleccionarlo.</small>
+      <p class="gh-upload-status" data-upload-status role="status" aria-live="polite"></p>
+    </form>
+  </section>
+
+  {% if usuario and usuario.rol == 'admin' %}
+  <section class="panel gh-settings-panel"><div class="gh-settings-heading"><div><div class="eyebrow">PRESENTACIÓN</div><h2>Intro cinematográfica</h2><p>Video de bienvenida que aparece antes del inicio de sesión.</p></div><span class="gh-settings-icon">▶</span></div>
+    {% if intro_gamehub %}<div class="gh-current-file"><span>▶</span><div><strong>{{ intro_gamehub.nombre }}</strong><small>Presentación activa.</small></div></div><form method="post" action="{{ url_for('administrar_intro') }}"><input type="hidden" name="accion" value="quitar"><button class="button danger tiny" type="submit">Quitar presentación</button></form>{% endif %}
+    <form method="post" action="{{ url_for('administrar_intro') }}" enctype="multipart/form-data" class="gh-upload-form"><label class="gh-file-picker"><span class="gh-file-picker-button">Elegir video de entrada</span><span class="gh-file-picker-name" data-file-name>Sin archivo seleccionado</span><input type="file" name="intro_video" accept="video/mp4,video/webm,video/quicktime" required data-file-picker></label><small class="muted">MP4, WEBM o MOV. Máximo 5 MB.</small><button class="button primary" type="submit">Guardar intro</button></form>
+  </section>
+  {% endif %}
+  <section class="panel gh-settings-panel"><div class="gh-settings-heading"><div><div class="eyebrow">SEGURIDAD</div><h2>Protege tu cuenta</h2><p>Actualiza tu contraseña o cierra las sesiones anteriores.</p></div><span class="gh-settings-icon">◇</span></div>
+    <form method="post" action="{{ url_for('actualizar_seguridad') }}" class="gh-security-form"><label>Contraseña actual<input type="password" name="password_actual" autocomplete="current-password" required></label><label>Nueva contraseña<input type="password" name="password_nueva" minlength="8" autocomplete="new-password" required></label><button class="button primary" type="submit">Actualizar contraseña</button></form>
+    <form method="post" action="{{ url_for('cerrar_otras_sesiones') }}"><button class="button danger" type="submit">Cerrar sesiones anteriores</button></form>
+  </section>
+  <section class="panel gh-settings-panel gh-settings-account">
+    <div class="gh-settings-heading"><div><div class="eyebrow">CUENTA</div><h2>Privacidad y perfil</h2><p>Administra la información que compartes con otros jugadores.</p></div><span class="gh-settings-icon">♙</span></div>
+    <a class="button secondary" href="{{ url_for('perfil') }}">Editar perfil y privacidad</a>
+    <a class="button secondary" href="{{ url_for('amigos') }}">Administrar amistades</a>
+  </section>
+</div>
+{% endblock %}

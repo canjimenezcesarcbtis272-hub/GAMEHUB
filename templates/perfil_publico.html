@@ -1,0 +1,53 @@
+{% extends 'base.html' %}
+{% block title %}GameHub | {{ persona.nombre }}{% endblock %}
+{% block content %}
+<section class="page-intro"><div class="eyebrow">PERFIL DE JUGADOR</div><h1>{{ persona.nombre }}</h1></section>
+<section class="panel gh-public-profile">
+  {% if persona.get('portada_perfil') %}<div class="gh-public-cover"><img src="{{ persona.portada_perfil }}" alt="Portada de {{ persona.nombre }}"></div>{% endif %}
+  {% if persona.get('foto_perfil') %}<img class="gh-public-avatar" src="{{ persona.foto_perfil }}" alt="Foto de perfil de {{ persona.nombre }}">
+  {% else %}<div class="gh-public-avatar gh-public-avatar-letter">{{ persona.nombre[:1]|upper }}</div>{% endif %}
+  <div class="gh-public-profile-info"><h2>{{ persona.nombre }}</h2><p>{{ persona.get('descripcion') or 'Este jugador todavía no ha agregado una descripción.' }}</p><span class="gh-online-status {% if en_linea %}is-online{% endif %}">{% if en_linea %}En línea{% else %}Desconectado{% endif %}</span>
+  {% if persona.get('enlaces_plataformas') %}<div class="gh-platform-list">{% for nombre, enlace in persona.enlaces_plataformas.items() if enlace %}<a href="{{ enlace }}" target="_blank" rel="noopener noreferrer">{{ nombre|capitalize }}</a>{% endfor %}</div>{% endif %}</div>
+  <div class="gh-public-profile-actions">
+    {% if es_amigo %}
+      <span class="status">Ya son amigos</span>
+      <a class="button primary" href="{{ url_for('conversacion', amigo_id=persona._id) }}">Enviar mensaje</a>
+    {% elif solicitud_enviada %}
+      <span class="gh-inline-status">Solicitud enviada</span>
+    {% elif solicitud_recibida %}
+      <a class="button primary" href="{{ url_for('amigos', vista='solicitudes') }}">Responder solicitud</a>
+    {% else %}
+      <form method="post" action="{{ url_for('amigos', vista='todos') }}">
+        <input type="hidden" name="usuario_id" value="{{ persona._id }}">
+        <input type="hidden" name="accion" value="enviar">
+        <input type="hidden" name="vista" value="todos">
+        <button class="button primary" type="submit">Agregar amigo</button>
+      </form>
+    {% endif %}
+  </div>
+</section>
+
+<div class="section-heading gh-public-post-heading"><div><div class="eyebrow">ACTIVIDAD</div><h2>Publicaciones públicas</h2></div></div>
+<section class="gh-public-post-list">
+  {% for post in publicaciones %}
+    <article class="panel public-post gh-public-post">
+      <div class="gh-public-post-author"><strong>{{ persona.nombre }}</strong><small>{{ post.get('fecha').strftime('%d/%m/%Y · %H:%M') if post.get('fecha') else '' }}</small></div>
+      {% if post.get('contenido') %}<p class="post-content">{{ post.contenido }}</p>{% endif %}
+      {% set archivo = post.get('adjunto') %}
+      {% if archivo %}
+        {% if archivo.get('tipo', '').startswith('image/') %}
+          <img class="gh-public-post-image" data-lightbox src="{{ archivo.datos }}" alt="Imagen publicada por {{ persona.nombre }}" loading="lazy">
+        {% elif archivo.get('tipo', '').startswith('video/') %}
+          <video class="gh-public-post-video" src="{{ archivo.datos }}" controls preload="metadata"></video>
+        {% elif archivo.get('tipo', '').startswith('audio/') %}
+          <audio class="gh-public-post-audio" src="{{ archivo.datos }}" controls></audio>
+        {% else %}
+          <a class="button secondary tiny" href="{{ archivo.datos }}" download="{{ archivo.nombre }}">Descargar {{ archivo.nombre }}</a>
+        {% endif %}
+      {% endif %}
+    </article>
+  {% else %}
+    <div class="empty-state"><p>Este jugador todavía no tiene publicaciones públicas.</p></div>
+  {% endfor %}
+</section>
+{% endblock %}
