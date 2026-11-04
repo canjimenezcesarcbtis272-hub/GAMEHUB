@@ -88,6 +88,8 @@ videojuegos = base_datos["videojuegos"]
 usuarios = base_datos["usuarios"]
 publicaciones = base_datos["publicaciones"]
 productos_tienda = base_datos["productos_tienda"]
+reservas = base_datos["reservas"]
+compras = base_datos["compras"]
 solicitudes_amistad = base_datos["solicitudes_amistad"]
 notificaciones = base_datos["notificaciones"]
 grupos = base_datos["grupos"]
@@ -697,17 +699,197 @@ def dar_like(id):
     return redirect(request.referrer or url_for("comunidad"))
 
 
-# Tienda de demostración y carrito de compras
+# Tienda de demostración, reservas temporales y carrito
+DURACION_RESERVA_MINUTOS = 5
+
+
+def id_visitante_reservas():
+    # Cada navegador mantiene su propio folio de reservas en la sesión.
+    if not session.get("reserva_id"):
+        import uuid
+        session["reserva_id"] = uuid.uuid4().hex
+    return session["reserva_id"]
+
+
+def preparar_productos_tienda():
+    # Agrega stock inicial a los productos antiguos que todavía no tienen inventario.
+    productos_tienda.update_many(
+        {"stock": {"$exists": False}},
+        {"$set": {"stock": 5, "reservadas": 0}}
+    )
+    productos_tienda.update_many(
+        {"reservadas": {"$exists": False}},
+        {"$set": {"reservadas": 0}}
+    )
+
+
+def liberar_reservas_vencidas():
+    # Libera reservas expiradas y devuelve sus unidades al inventario disponible.
+    ahora = datetime.utcnow()
+    vencidas = list(reservas.find({"estado": "activa", "vence_en": {"$lte": ahora}}))
+    for reserva in vencidas:
+        resultado = reservas.update_one(
+            {"_id": reserva["_id"], "estado": "activa", "vence_en": {"$lte": ahora}},
+            {"$set": {"estado": "vencida", "finalizada_en": ahora}}
+        )
+        if resultado.modified_count:
+            productos_tienda.update_one(
+                {"_id": reserva["recurso_id"]},
+                {"$inc": {"reservadas": -int(reserva.get("cantidad", 1))}}
+            )
+
+
+def reservas_visitante_actuales():
+    # Solo muestra reservas activas del navegador que está usando la página.
+    return list(reservas.find({
+        "reserva_id": id_visitante_reservas(),
+        "estado": "activa",
+        "vence_en": {"$gt": datetime.utcnow()}
+    }).sort("creada_en", -1))
+
+
 @app.route("/tienda", methods=["GET"])
 def tienda():
     if productos_tienda.count_documents({}) == 0:
         productos_tienda.insert_many([
-            {"nombre": "Mouse gamer", "descripcion": "Mouse para juegos", "precio": 249.00, "categoria": "Accesorios", "activo": True},
-            {"nombre": "Alfombrilla gamer", "descripcion": "Superficie para mouse", "precio": 159.00, "categoria": "Accesorios", "activo": True},
-            {"nombre": "Audífonos gamer", "descripcion": "Audífonos para jugar", "precio": 499.00, "categoria": "Audio", "activo": True},
+            {"nombre": "Mouse gamer", "descripcion": "Mouse para juegos", "precio": 249.00, "categoria": "Accesorios", "activo": True, "stock": 5, "reservadas": 0},
+            {"nombre": "Alfombrilla gamer", "descripcion": "Superficie para mouse", "precio": 159.00, "categoria": "Accesorios", "activo": True, "stock": 5, "reservadas": 0},
+            {"nombre": "Audífonos gamer", "descripcion": "Audífonos para jugar", "precio": 499.00, "categoria": "Audio", "activo": True, "stock": 5, "reservadas": 0},
         ])
+    preparar_productos_tienda()
+    liberar_reservas_vencidas()
     productos = list(productos_tienda.find({"activo": True}).sort("nombre", 1))
-    return render_template("tienda.html", productos=productos)
+    mis_reservas = reservas_visitante_actuales()
+    productos_reservados = {str(r["recurso_id"]): r for r in mis_reservas}
+    return render_template("tienda.html", productos=productos, productos_reservados=productos_reservados)
+
+
+@app.route("/reservas/crear/<id>", methods=["POST"])
+@login_requerido
+def crear_reserva(id):
+    if not ObjectId.is_valid(id):
+        abort(404)
+    preparar_productos_tienda()
+    liberar_reservas_vencidas()
+    visitante = id_visitante_reservas()
+    producto_id = ObjectId(id)
+    existente = reservas.find_one({"reserva_id": visitante, "recurso_id": producto_id, "estado": "activa"})
+    if existente and existente.get("vence_en", datetime.min) > datetime.utcnow():
+        flash("Ya tienes una reserva activa para este producto.", "info")
+        return redirect(url_for("tienda"))
+
+    ahora = datetime.utcnow()
+    vence = ahora + timedelta(minutes=DURACION_RESERVA_MINUTOS)
+    # Solo reserva si hay stock disponible. La condición se evalúa de forma atómica en MongoDB.
+    try:
+        # La reserva y el stock se guardan juntos para evitar inconsistencias.
+        with cliente.start_session() as mongo_session:
+            with mongo_session.start_transaction():
+                producto = productos_tienda.find_one_and_update(
+                    {"_id": producto_id, "activo": True, "$expr": {"$gt": ["$stock", {"$ifNull": ["$reservadas", 0]}]}},
+                    {"$inc": {"reservadas": 1}},
+                    return_document=True,
+                    session=mongo_session
+                )
+                if not producto:
+                    flash("No hay unidades disponibles de este producto. Otro usuario pudo reservar la última.", "error")
+                    return redirect(url_for("tienda"))
+                reservas.insert_one({
+                    "reserva_id": visitante,
+                    "recurso_id": producto_id,
+                    "producto_nombre": producto["nombre"],
+                    "cantidad": 1,
+                    "estado": "activa",
+                    "creada_en": ahora,
+                    "vence_en": vence,
+                    "usuario_id": session.get("usuario_id")
+                }, session=mongo_session)
+    except PyMongoError:
+        flash("No se pudo crear la reserva. Intenta nuevamente.", "error")
+        return redirect(url_for("tienda"))
+    flash(f"Producto reservado durante {DURACION_RESERVA_MINUTOS} minutos.", "success")
+    return redirect(url_for("tienda"))
+
+
+@app.route("/reservas/cancelar/<id>", methods=["POST"])
+@login_requerido
+def cancelar_reserva(id):
+    if not ObjectId.is_valid(id):
+        abort(404)
+    reserva = reservas.find_one({"_id": ObjectId(id), "reserva_id": id_visitante_reservas(), "estado": "activa"})
+    if not reserva:
+        flash("La reserva ya no está activa.", "info")
+        return redirect(url_for("tienda"))
+    ahora = datetime.utcnow()
+    try:
+        with cliente.start_session() as mongo_session:
+            with mongo_session.start_transaction():
+                resultado = reservas.update_one(
+                    {"_id": reserva["_id"], "estado": "activa"},
+                    {"$set": {"estado": "cancelada", "finalizada_en": ahora}},
+                    session=mongo_session
+                )
+                if resultado.modified_count:
+                    productos_tienda.update_one(
+                        {"_id": reserva["recurso_id"]},
+                        {"$inc": {"reservadas": -int(reserva.get("cantidad", 1))}},
+                        session=mongo_session
+                    )
+        if resultado.modified_count:
+            flash("Reserva cancelada. La unidad volvió a estar disponible.", "success")
+    except PyMongoError:
+        flash("No se pudo cancelar la reserva. Intenta de nuevo.", "error")
+    return redirect(url_for("tienda"))
+
+
+@app.route("/reservas/confirmar/<id>", methods=["POST"])
+@login_requerido
+def confirmar_reserva(id):
+    if not ObjectId.is_valid(id):
+        abort(404)
+    liberar_reservas_vencidas()
+    reserva = reservas.find_one({"_id": ObjectId(id), "reserva_id": id_visitante_reservas(), "estado": "activa", "vence_en": {"$gt": datetime.utcnow()}})
+    if not reserva:
+        flash("La reserva venció o ya no está disponible. Intenta reservar otra vez.", "error")
+        return redirect(url_for("tienda"))
+
+    ahora = datetime.utcnow()
+    try:
+        with cliente.start_session() as mongo_session:
+            with mongo_session.start_transaction():
+                resultado = reservas.update_one(
+                    {"_id": reserva["_id"], "estado": "activa", "vence_en": {"$gt": ahora}},
+                    {"$set": {"estado": "confirmada", "confirmada_en": ahora}},
+                    session=mongo_session
+                )
+                if not resultado.modified_count:
+                    flash("La reserva ya fue utilizada o venció.", "error")
+                    return redirect(url_for("tienda"))
+                producto = productos_tienda.find_one_and_update(
+                    {"_id": reserva["recurso_id"], "reservadas": {"$gte": 1}, "stock": {"$gte": 1}},
+                    {"$inc": {"stock": -1, "reservadas": -1}},
+                    return_document=True,
+                    session=mongo_session
+                )
+                if not producto:
+                    raise ValueError("El inventario ya no está disponible")
+                compras.insert_one({
+                    "usuario_id": session.get("usuario_id"),
+                    "producto_id": producto["_id"],
+                    "producto_nombre": producto["nombre"],
+                    "cantidad": 1,
+                    "precio": producto["precio"],
+                    "tipo": "compra_demo",
+                    "creada_en": ahora
+                }, session=mongo_session)
+    except ValueError:
+        flash("No se pudo confirmar: el inventario cambió. Revisa la tienda.", "error")
+        return redirect(url_for("tienda"))
+    except PyMongoError:
+        flash("No se pudo confirmar la reserva. Intenta de nuevo.", "error")
+        return redirect(url_for("tienda"))
+    flash("Reserva confirmada. Se registró una compra de demostración; no se realizó ningún cobro.", "success")
+    return redirect(url_for("tienda"))
 
 
 @app.route("/carrito")
@@ -753,7 +935,7 @@ def actualizar_carrito(id):
     if not ObjectId.is_valid(id) or not cantidad.isdigit():
         abort(400)
     cantidad = int(cantidad)
-    usuario = usuarios.find_one({"_id": ObjectId(session["usuario_id"])})
+    usuario = usuarios.find_one({"_id": ObjectId(session["usuario_id"])} )
     if cantidad <= 0:
         usuarios.update_one({"_id": usuario["_id"]}, {"$pull": {"carrito": {"producto_id": id}}})
         flash("Producto quitado del carrito.", "success")
