@@ -1,0 +1,41 @@
+{% extends 'base.html' %}
+{% block title %}GameHub | {{ producto.nombre }}{% endblock %}
+{% block content %}
+<section class="form-page ficha-producto">
+  <a class="back-link" href="{{ url_for('tienda') }}">← Volver a la tienda</a>
+  <div class="eyebrow">FICHA PÚBLICA DEL PRODUCTO</div>
+
+  <div class="panel ficha-card">
+    <div class="ficha-head">
+      <span class="ficha-categoria">{{ producto.categoria }}</span>
+      <span class="status ficha-estado estado-{{ estado|lower|replace(' ', '-')|replace('ú', 'u') }}">{{ estado }}</span>
+    </div>
+
+    <h1 class="ficha-titulo">{{ producto.nombre }}</h1>
+    <p class="price">${{ '%.2f'|format(producto.precio) }} MXN</p>
+
+    <div class="ficha-datos">
+      <div><small>Descripción</small><p>{{ producto.descripcion }}</p></div>
+      <div><small>Unidades disponibles ahora</small><p>{{ disponibles }}</p></div>
+      {% if producto.vendedor_nombre %}<div><small>Publicado por</small><p>{{ producto.vendedor_nombre }}</p></div>{% endif %}
+      {% if producto.creado_en %}<div><small>Fecha de publicación</small><p>{{ producto.creado_en|fecha_local('fecha') }}</p></div>{% endif %}
+      <div><small>Identificador</small><p>#{{ producto._id }}</p></div>
+    </div>
+
+    <p class="muted ficha-nota">Esta información se consultó en la base de datos al abrir la ficha, por eso siempre está actualizada aunque el QR sea el mismo.</p>
+
+    <div class="qr-box">
+      <img src="{{ enlace_qr }}" alt="Código QR de {{ producto.nombre }}" width="220" height="220">
+      <p class="muted">QR de este producto</p>
+    </div>
+
+    <div class="form-buttons">
+      <a class="button primary" href="{{ url_for('tienda') }}#producto-{{ producto._id }}">Ver en la tienda</a>
+      {% if puede_gestionar %}
+      <a class="button secondary" href="{{ url_for('editar_producto', producto_id=producto._id) }}">✎ Editar</a>
+      <form method="post" action="{{ url_for('eliminar_producto', producto_id=producto._id) }}" data-confirm="¿Eliminar este producto? Su código QR dejará de funcionar y se cancelarán las reservas activas."><button class="button danger" type="submit">🗑 Eliminar</button></form>
+      {% endif %}
+    </div>
+  </div>
+</section>
+{% endblock %}

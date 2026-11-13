@@ -49,7 +49,7 @@
 <section class="gh-group-posts">
   {% for post in posts %}
   <article class="panel gh-group-post">
-    <div class="gh-group-post-heading"><strong>{{ post.autor }}</strong><small>{{ post.fecha.strftime('%d/%m/%Y %H:%M') if post.fecha else '' }}</small></div>
+    <div class="gh-group-post-heading"><strong>{{ post.autor }}</strong><small>{{ post.fecha|fecha_local }}</small></div>
     {% if post.contenido %}<p>{{ post.contenido }}</p>{% endif %}
     {% if post.adjunto %}
       {% if post.adjunto.tipo.startswith('image/') %}<img class="gh-group-attachment" data-lightbox src="{{ post.adjunto.datos }}" alt="Archivo compartido en el grupo" loading="lazy">

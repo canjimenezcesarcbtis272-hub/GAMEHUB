@@ -569,7 +569,12 @@ document.addEventListener("DOMContentLoaded", () => {
             bubble.appendChild(visual);
         }
         const time = document.createElement("small");
-        if (mensaje.fecha) time.textContent = new Date(mensaje.fecha).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        if (mensaje.fecha) {
+            const marca = document.createElement("time");
+            marca.className = "gh-fecha"; marca.setAttribute("datetime", mensaje.fecha);
+            time.appendChild(marca);
+            window.GHFecha?.aplicar(time);
+        }
         const replyButton = document.createElement("button");
         replyButton.type = "button"; replyButton.className = "gh-reply-button"; replyButton.dataset.replyMessage = mensaje.id; replyButton.dataset.replyAuthor = mensaje.emisor === myId ? "Tú" : "Jugador"; replyButton.textContent = "Responder";
         time.append(" ", replyButton);
@@ -821,7 +826,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 else if (!data.visible) presence.textContent = "Estado oculto";
                 else if (data.ultima_conexion) {
                     const fecha = new Date(data.ultima_conexion);
-                    presence.textContent = `Última conexión: ${fecha.toLocaleString([], { dateStyle: "short", timeStyle: "short" })}`;
+                    presence.textContent = `Última conexión: ${window.GHFecha ? window.GHFecha.formatear(fecha) : fecha.toLocaleString()}`;
                 } else presence.textContent = "Aún sin actividad";
                 presence.classList.toggle("is-online", data.en_linea);
             }

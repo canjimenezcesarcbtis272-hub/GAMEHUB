@@ -4,7 +4,14 @@
 <section class="page-intro">
   <div class="eyebrow">EQUIPAMIENTO GAMER</div>
   <h1>Tienda <span>GameHub</span></h1>
-  <p>Reserva un producto por 5 minutos para completar tu compra de demostración.</p>
+  <p>Reserva un producto por 5 minutos para completar tu compra de demostración. Cada producto tiene un código QR que abre su ficha.</p>
+  <div class="form-buttons" style="margin-top:18px;">
+    {% if usuario %}
+      <a class="button primary" href="{{ url_for('nuevo_producto') }}">＋ Publicar producto</a>
+    {% else %}
+      <a class="button secondary" href="{{ url_for('login') }}">Inicia sesión para publicar un producto</a>
+    {% endif %}
+  </div>
 </section>
 
 {% if productos_reservados %}
@@ -14,7 +21,7 @@
   {% for reserva in productos_reservados.values() %}
   <div class="cart-item" style="flex-wrap:wrap;gap:14px;">
     <div style="flex:1;min-width:180px"><strong>{{ reserva.producto_nombre }}</strong><p class="muted">Reserva temporal de 1 unidad</p></div>
-    <strong class="reservation-countdown" data-expiry="{{ reserva.vence_en.isoformat() }}Z">Calculando...</strong>
+    <strong class="reservation-countdown" data-segundos="{{ reserva.segundos_restantes }}">{{ reserva.segundos_restantes // 60 }}:{{ '%02d'|format(reserva.segundos_restantes % 60) }} restantes</strong>
     <form method="post" action="{{ url_for('confirmar_reserva', id=reserva._id) }}"><button class="button primary" type="submit">Confirmar reserva</button></form>
     <form method="post" action="{{ url_for('cancelar_reserva', id=reserva._id) }}"><button class="button danger" type="submit">Cancelar</button></form>
   </div>
@@ -25,14 +32,15 @@
 <div class="game-grid">
 {% for producto in productos %}
   {% set disponibles = producto.stock|int - producto.reservadas|int %}
-  <article class="game-card">
+  <article class="game-card" id="producto-{{ producto._id }}">
     <div class="game-art"><span class="art-symbol">🛒</span><span class="art-label">GAMEHUB STORE</span></div>
     <div class="game-info">
       <div class="card-meta"><span>{{ producto.categoria }}</span><span class="status">{% if disponibles > 0 %}Disponible{% else %}Agotado{% endif %}</span></div>
-      <h3>{{ producto.nombre }}</h3>
+      <h3><a href="{{ url_for('ficha_producto', producto_id=producto._id) }}">{{ producto.nombre }}</a></h3>
       <p class="muted">{{ producto.descripcion }}</p>
       <p class="price">${{ '%.2f'|format(producto.precio) }} MXN</p>
       <p class="muted">Unidades disponibles: <strong>{{ disponibles if disponibles > 0 else 0 }}</strong></p>
+      {% if producto.vendedor_nombre %}<p class="muted">Publicado por {{ producto.vendedor_nombre }}</p>{% endif %}
       {% if productos_reservados.get(producto._id|string) %}
         <button class="button secondary" type="button" disabled>Ya tienes una reserva</button>
       {% elif disponibles > 0 %}
@@ -41,6 +49,25 @@
         <button class="button secondary" type="button" disabled>Sin existencias</button>
       {% endif %}
       <form method="post" action="{{ url_for('agregar_carrito', id=producto._id) }}" style="margin-top:8px;"><button class="button secondary" type="submit">＋ Agregar al carrito</button></form>
+
+      {% if producto.puede_gestionar %}
+      <div class="owner-actions product-actions">
+        <a class="button tiny secondary" href="{{ url_for('editar_producto', producto_id=producto._id) }}">✎ Editar</a>
+        <form method="post" action="{{ url_for('eliminar_producto', producto_id=producto._id) }}" data-confirm="¿Eliminar este producto? Su código QR dejará de funcionar y se cancelarán las reservas activas."><button class="button tiny danger" type="submit">🗑 Eliminar</button></form>
+      </div>
+      {% endif %}
+
+      <details class="qr-details"{% if nuevo_id == producto._id|string %} open{% endif %}>
+        <summary>▦ Ver código QR</summary>
+        <div class="qr-box">
+          <img src="{{ producto.enlace_qr }}" alt="Código QR de {{ producto.nombre }}" width="220" height="220" loading="lazy">
+          <p class="muted">Escanéalo con el celular para abrir la ficha de este producto.</p>
+          <div class="qr-actions">
+            <a class="button tiny secondary" href="{{ producto.enlace_publico }}" target="_blank" rel="noopener">Abrir ficha</a>
+            <button class="button tiny secondary copiar-enlace" type="button" data-enlace="{{ producto.enlace_publico }}">Copiar enlace</button>
+          </div>
+        </div>
+      </details>
     </div>
   </article>
 {% else %}
@@ -49,25 +76,63 @@
 </div>
 
 <script>
-// Actualiza el tiempo restante de las reservas y recarga cuando se vence.
+// Contador de las reservas.
+// El servidor envía cuántos segundos faltan (data-segundos) y aquí solo se cuenta hacia atrás con el
+// reloj interno del navegador. Así NO importa si la fecha, la hora o la zona horaria de la
+// computadora están mal: el tiempo siempre es el del servidor.
 (function () {
-  const timers = document.querySelectorAll('.reservation-countdown');
-  if (!timers.length) return;
-  let vencida = false;
+  const elementos = Array.from(document.querySelectorAll('.reservation-countdown'))
+    .map((el) => ({ el, total: parseInt(el.dataset.segundos, 10) }))
+    .filter((item) => Number.isFinite(item.total) && item.total > 0);
+  if (!elementos.length) return;
+
+  const inicio = performance.now();
+  let recargando = false;
+
+  function recargarUnaVez() {
+    // Freno anti-bucle: nunca se recarga más de una vez cada 5 segundos.
+    const CLAVE = 'gamehub_ultima_recarga_reserva';
+    let ultima = 0;
+    try { ultima = Number(sessionStorage.getItem(CLAVE) || 0); } catch (_e) {}
+    const espera = Math.min(5000, Math.max(0, 5000 - (Date.now() - ultima)));
+    window.setTimeout(() => {
+      try { sessionStorage.setItem(CLAVE, String(Date.now())); } catch (_e) {}
+      window.location.reload();
+    }, espera);
+  }
+
   function actualizar() {
-    const ahora = Date.now();
-    timers.forEach((elemento) => {
-      const fecha = new Date(elemento.dataset.expiry).getTime();
-      const segundos = Math.max(0, Math.floor((fecha - ahora) / 1000));
+    const transcurridos = (performance.now() - inicio) / 1000;
+    let vencida = false;
+    elementos.forEach((item) => {
+      const segundos = Math.max(0, Math.ceil(item.total - transcurridos));
       const minutos = Math.floor(segundos / 60);
       const resto = segundos % 60;
-      elemento.textContent = `${minutos}:${String(resto).padStart(2, '0')} restantes`;
+      item.el.textContent = `${minutos}:${String(resto).padStart(2, '0')} restantes`;
       if (segundos === 0) vencida = true;
     });
-    if (vencida) window.location.reload();
+    if (vencida && !recargando) {
+      recargando = true;
+      recargarUnaVez();
+    }
   }
+
   actualizar();
   window.setInterval(actualizar, 1000);
 })();
+
+// Botones "Copiar enlace" de los códigos QR.
+document.querySelectorAll('.copiar-enlace').forEach((boton) => {
+  boton.addEventListener('click', async () => {
+    const textoOriginal = boton.textContent;
+    try {
+      await navigator.clipboard.writeText(boton.dataset.enlace);
+      boton.textContent = 'Enlace copiado';
+    } catch (_error) {
+      boton.textContent = 'No se pudo copiar';
+    }
+    window.setTimeout(() => { boton.textContent = textoOriginal; }, 1800);
+  });
+});
 </script>
 {% endblock %}

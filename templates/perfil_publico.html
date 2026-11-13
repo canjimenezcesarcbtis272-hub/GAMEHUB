@@ -31,7 +31,7 @@
 <section class="gh-public-post-list">
   {% for post in publicaciones %}
     <article class="panel public-post gh-public-post">
-      <div class="gh-public-post-author"><strong>{{ persona.nombre }}</strong><small>{{ post.get('fecha').strftime('%d/%m/%Y · %H:%M') if post.get('fecha') else '' }}</small></div>
+      <div class="gh-public-post-author"><strong>{{ persona.nombre }}</strong><small>{{ post.get('fecha')|fecha_local }}</small></div>
       {% if post.get('contenido') %}<p class="post-content">{{ post.contenido }}</p>{% endif %}
       {% set archivo = post.get('adjunto') %}
       {% if archivo %}

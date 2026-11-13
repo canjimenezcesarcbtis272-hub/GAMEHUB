@@ -31,6 +31,7 @@ No subas `.env`, credenciales ni el entorno `.venv` a GitHub.
 - Build Command: `pip install -r requirements.txt`
 - Start Command: `gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 60`
 - Variables principales: `MONGO_URI`, `MONGO_DB`, `SECRET_KEY`, `COOKIE_SECURE=true`.
+- Opcional para los QR: `APP_BASE_URL=https://nombre-de-tu-aplicacion.onrender.com`.
 - Configura también el usuario y la lista de IP permitidas desde el panel de MongoDB Atlas. El código no puede modificar las reglas de acceso del clúster.
 
 ## Funciones de GAMEHUB
@@ -43,6 +44,21 @@ No subas `.env`, credenciales ni el entorno `.venv` a GitHub.
 - Tienda, carrito y confirmación de compra de demostración. No hay pasarela de pago ni se realizan cobros reales.
 
 Para crear un administrador, registra una cuenta y cambia su campo `rol` de `usuario` a `admin` en la colección `usuarios` de la base configurada.
+
+### Códigos QR de la tienda
+
+- Cada producto de la tienda tiene un código QR (botón **Ver código QR** en su tarjeta).
+- El QR guarda la dirección `/ficha/<id del producto>`. Al escanearlo, Flask consulta MongoDB y muestra la ficha pública con los datos **actuales** (precio, unidades disponibles y estado).
+- Cualquier usuario con sesión puede publicar productos desde **Tienda > Publicar producto** (nombre, descripción, categoría, precio y unidades). El producto aparece en la tienda y su QR se genera automáticamente.
+- La imagen del QR se obtiene de `api.qrserver.com`, por lo que se necesita Internet.
+- Para escanear desde un celular usa la app publicada en Render. Si el QR no trae la dirección correcta, agrega la variable `APP_BASE_URL=https://nombre-de-tu-aplicacion.onrender.com`.
+- La ficha pública no pide sesión: no escribas datos privados en los productos.
+- Quien publicó un producto (o un administrador) puede **editarlo** o **eliminarlo** desde su tarjeta en la tienda. Editar conserva el mismo QR y la ficha muestra los datos nuevos. Eliminar oculta el producto, cancela sus reservas activas y deja de funcionar su QR; el documento se conserva en MongoDB (`activo: false`) para no perder el historial de compras.
+
+### Fechas y horas
+
+- MongoDB guarda todas las fechas en UTC. El servidor las envía con la marca `Z` y `static/js/fechas.js` las convierte a la zona horaria, idioma y formato 12/24 h del dispositivo (laptop, PC o celular), como WhatsApp o Facebook.
+- En plantillas se usa el filtro `{{ fecha|fecha_local }}` (o `{{ fecha|fecha_local('fecha') }}`); en las respuestas JSON se usa la función `iso_utc()`. No uses `strftime` para mostrar horas al usuario.
 
 ### Amigos y comunidad
 

@@ -343,3 +343,31 @@ input[type="file"]::file-selector-button:hover{border-color:var(--cyan);backgrou
 @media(max-width:620px){.gh-security-form{grid-template-columns:1fr}}
 
 .gh-call-stage[hidden],.gh-incoming-call[hidden],.gh-call-banner[hidden]{display:none!important}
+
+
+/* Códigos QR y ficha pública de los productos de la tienda */
+.qr-details{margin-top:14px;border:1px solid var(--line);border-radius:12px;background:#0b1220;overflow:hidden}
+.qr-details summary{cursor:pointer;padding:11px 14px;font-size:.84rem;font-weight:700;color:var(--cyan);list-style:none;user-select:none}
+.qr-details summary::-webkit-details-marker{display:none}
+.qr-details summary:hover{background:#13203a}
+.qr-details[open] summary{border-bottom:1px solid var(--line)}
+.qr-box{display:grid;justify-items:center;gap:10px;padding:16px;text-align:center}
+.qr-box img{width:220px;max-width:100%;height:auto;aspect-ratio:1/1;border-radius:12px;background:#fff;padding:4px}
+.qr-box p{margin:0}
+.qr-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.ficha-card{max-width:760px;display:grid;gap:14px}
+.ficha-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.ficha-categoria{color:var(--cyan);font-size:.78rem;font-weight:800;letter-spacing:1.5px;text-transform:uppercase}
+.ficha-card h1.ficha-titulo{font-size:clamp(1.6rem,4vw,2.4rem);letter-spacing:-.5px}
+.ficha-datos{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}
+.ficha-datos>div{padding:14px;border:1px solid var(--line);border-radius:12px;background:#0b1220;min-width:0}
+.ficha-datos small{display:block;color:var(--muted);font-size:.72rem;margin-bottom:6px}
+.ficha-datos p{margin:0;overflow-wrap:anywhere}
+.ficha-nota{margin:0}
+.ficha-estado.estado-ultimas-unidades{border-color:#ffc85c55;background:#ffc85c14;color:#ffc85c}
+.ficha-estado.estado-agotado{border-color:#ff647c55;background:#ff647c14;color:var(--red)}
+
+/* Botones Editar / Eliminar de los productos */
+.product-actions{margin:12px 0 0;margin-left:0}
+.ficha-card .form-buttons form{margin:0}
+time.gh-fecha{white-space:nowrap}

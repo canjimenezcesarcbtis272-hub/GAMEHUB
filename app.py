@@ -1,9 +1,12 @@
 #imports necesarios para el funcionamiento de la app
 import os
 import re
+import math
 import hashlib
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
+from urllib.parse import quote
 from dotenv import load_dotenv
 import base64
 from functools import wraps
@@ -17,10 +20,15 @@ from pymongo import MongoClient, DESCENDING
 from pymongo.errors import PyMongoError
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
+from werkzeug.middleware.proxy_fix import ProxyFix
+from markupsafe import Markup
 
 load_dotenv()
 
 app = Flask(__name__)
+# Detrás de Render el servidor recibe las peticiones por un proxy. Con esto Flask reconoce
+# el https real y los enlaces de los códigos QR salen con la dirección pública correcta.
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
 app.secret_key = os.environ.get("SECRET_KEY", "clave-local-gamehub-cambiar-en-produccion")
 # Cada archivo puede pesar hasta 5 MB; se deja margen para los datos multipart.
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
@@ -29,6 +37,28 @@ app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = os.environ.get("COOKIE_SECURE", "false").lower() == "true"
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=14)
+
+
+# Fechas y horas
+# MongoDB guarda todas las fechas en UTC. El servidor NO sabe en qué zona horaria está cada persona,
+# así que envía la fecha en UTC (con la "Z") y el navegador de cada dispositivo la convierte a su
+# hora local (static/js/fechas.js), igual que WhatsApp o Facebook.
+def iso_utc(valor):
+    if not isinstance(valor, datetime):
+        return ""
+    if valor.tzinfo is not None:
+        valor = valor.astimezone(timezone.utc).replace(tzinfo=None)
+    return valor.isoformat(timespec="milliseconds") + "Z"
+
+
+@app.template_filter("fecha_local")
+def fecha_local(valor, formato="inteligente"):
+    # Uso en plantillas: {{ publicacion.fecha|fecha_local }}  o  {{ fecha|fecha_local('fecha') }}
+    if not isinstance(valor, datetime):
+        return ""
+    respaldo = valor.strftime("%d/%m/%Y %H:%M") + " UTC"  # solo se ve si el navegador no ejecuta JavaScript
+    return Markup('<time class="gh-fecha" datetime="{}" data-formato="{}">{}</time>').format(iso_utc(valor), formato, respaldo)
+
 
 
 # OAuth de Google y verificación por correo son opcionales: requieren credenciales propias.
@@ -741,11 +771,78 @@ def liberar_reservas_vencidas():
 
 def reservas_visitante_actuales():
     # Solo muestra reservas activas del navegador que está usando la página.
-    return list(reservas.find({
+    ahora = datetime.utcnow()
+    activas = list(reservas.find({
         "reserva_id": id_visitante_reservas(),
         "estado": "activa",
-        "vence_en": {"$gt": datetime.utcnow()}
+        "vence_en": {"$gt": ahora}
     }).sort("creada_en", -1))
+    for reserva in activas:
+        # El tiempo restante lo calcula el SERVIDOR. Así el contador no depende de la hora
+        # (ni de la zona horaria) de la computadora o del teléfono del visitante.
+        faltan = (reserva["vence_en"] - ahora).total_seconds()
+        reserva["segundos_restantes"] = max(1, math.ceil(faltan))
+    return activas
+
+
+# Códigos QR de los productos de la tienda
+# Cada producto tiene un _id en MongoDB. Con ese _id se forma una dirección pública (/ficha/<id>),
+# el QR guarda esa dirección y, al escanearlo, Flask consulta MongoDB y muestra los datos actuales.
+UMBRAL_ULTIMAS_UNIDADES = 2
+MAX_PRODUCTOS_POR_USUARIO = 50
+CATEGORIAS_TIENDA = ["Accesorios", "Audio", "Consolas", "Videojuegos", "Periféricos", "Coleccionables", "Otro"]
+
+
+def enlace_publico_producto(producto_id):
+    # Si defines APP_BASE_URL (por ejemplo https://tu-app.onrender.com) se usa esa dirección.
+    ruta = url_for("ficha_producto", producto_id=str(producto_id))
+    base_configurada = os.environ.get("APP_BASE_URL", "").strip().rstrip("/")
+    if base_configurada:
+        return f"{base_configurada}{ruta}"
+    return url_for("ficha_producto", producto_id=str(producto_id), _external=True)
+
+
+def enlace_qr(destino, tamano=260):
+    # La imagen del QR la genera api.qrserver.com (necesita Internet), igual que en la guía.
+    destino_codificado = quote(destino, safe="")
+    return (
+        "https://api.qrserver.com/v1/create-qr-code/"
+        f"?size={tamano}x{tamano}&margin=12&data={destino_codificado}"
+    )
+
+
+def disponibilidad_producto(producto):
+    # Unidades que realmente se pueden reservar ahora y estado que se muestra al público.
+    disponibles = max(0, int(producto.get("stock", 0)) - int(producto.get("reservadas", 0)))
+    if disponibles == 0:
+        estado = "Agotado"
+    elif disponibles <= UMBRAL_ULTIMAS_UNIDADES:
+        estado = "Últimas unidades"
+    else:
+        estado = "Disponible"
+    return disponibles, estado
+
+
+def puede_gestionar_producto(usuario, producto):
+    # Solo quien publicó el producto o un administrador puede editarlo o eliminarlo.
+    if not usuario:
+        return False
+    if usuario.get("rol") == "admin":
+        return True
+    return bool(producto.get("vendedor_id")) and producto["vendedor_id"] == str(usuario["_id"])
+
+
+def producto_gestionable_o_error(producto_id):
+    """Devuelve (usuario, producto) o aborta con 404/403."""
+    if not ObjectId.is_valid(producto_id):
+        abort(404)
+    producto = productos_tienda.find_one({"_id": ObjectId(producto_id), "activo": True})
+    if not producto:
+        abort(404)
+    usuario = usuario_actual()
+    if not puede_gestionar_producto(usuario, producto):
+        abort(403)
+    return usuario, producto
 
 
 @app.route("/tienda", methods=["GET"])
@@ -759,9 +856,165 @@ def tienda():
     preparar_productos_tienda()
     liberar_reservas_vencidas()
     productos = list(productos_tienda.find({"activo": True}).sort("nombre", 1))
+    actual = usuario_actual()
+    for producto in productos:
+        # Cada producto (los de demostración y los que publiquen los usuarios) recibe su QR.
+        producto["enlace_publico"] = enlace_publico_producto(producto["_id"])
+        producto["enlace_qr"] = enlace_qr(producto["enlace_publico"])
+        producto["puede_gestionar"] = puede_gestionar_producto(actual, producto)
     mis_reservas = reservas_visitante_actuales()
     productos_reservados = {str(r["recurso_id"]): r for r in mis_reservas}
-    return render_template("tienda.html", productos=productos, productos_reservados=productos_reservados)
+    return render_template(
+        "tienda.html",
+        productos=productos,
+        productos_reservados=productos_reservados,
+        nuevo_id=request.args.get("nuevo", ""),
+    )
+
+
+@app.route("/ficha/<producto_id>")
+def ficha_producto(producto_id):
+    # Página pública a la que lleva el QR. No requiere iniciar sesión y siempre lee MongoDB.
+    if not ObjectId.is_valid(producto_id):
+        abort(404)
+    preparar_productos_tienda()
+    liberar_reservas_vencidas()
+    producto = productos_tienda.find_one({"_id": ObjectId(producto_id), "activo": True})
+    if not producto:
+        abort(404)
+    disponibles, estado = disponibilidad_producto(producto)
+    enlace = enlace_publico_producto(producto["_id"])
+    return render_template(
+        "ficha_producto.html",
+        producto=producto,
+        disponibles=disponibles,
+        estado=estado,
+        enlace_publico=enlace,
+        enlace_qr=enlace_qr(enlace, 220),
+        puede_gestionar=puede_gestionar_producto(usuario_actual(), producto),
+    )
+
+
+def leer_datos_producto(formulario, stock_minimo=1):
+    """Valida el formulario de producto. Devuelve (datos, error)."""
+    nombre = " ".join(formulario.get("nombre", "").split())
+    descripcion = formulario.get("descripcion", "").strip()
+    categoria = " ".join(formulario.get("categoria", "").split())
+    precio_texto = formulario.get("precio", "").strip().replace(",", ".")
+    stock_texto = formulario.get("stock", "").strip()
+
+    if not all((nombre, descripcion, categoria, precio_texto, stock_texto)):
+        return None, "Completa todos los campos del producto."
+    if len(nombre) > 80:
+        return None, "El nombre puede tener máximo 80 caracteres."
+    if len(descripcion) > 500:
+        return None, "La descripción puede tener máximo 500 caracteres."
+    if len(categoria) > 40:
+        return None, "La categoría puede tener máximo 40 caracteres."
+    try:
+        precio = Decimal(precio_texto)
+    except InvalidOperation:
+        return None, "Escribe un precio válido, por ejemplo 249.90."
+    if not precio.is_finite() or precio <= 0 or precio > Decimal("999999.99"):
+        return None, "El precio debe ser mayor que 0 y no pasar de 999,999.99 MXN."
+    if not stock_texto.isdigit():
+        return None, "Las unidades disponibles deben ser un número entero."
+    stock = int(stock_texto)
+    if stock < stock_minimo or stock > 9999:
+        return None, f"Las unidades disponibles deben estar entre {stock_minimo} y 9,999."
+    return {
+        "nombre": nombre,
+        "descripcion": descripcion,
+        "categoria": categoria,
+        "precio": float(round(precio, 2)),
+        "stock": stock,
+    }, None
+
+
+@app.route("/tienda/nuevo", methods=["GET", "POST"])
+@login_requerido
+def nuevo_producto():
+    usuario = usuario_actual()
+    categorias = list(dict.fromkeys(
+        CATEGORIAS_TIENDA + [c for c in productos_tienda.distinct("categoria", {"activo": True}) if c]
+    ))
+    datos_form = request.form if request.method == "POST" else {}
+    if request.method == "POST":
+        datos, error = leer_datos_producto(request.form)
+        if not error and productos_tienda.count_documents({"vendedor_id": str(usuario["_id"]), "activo": True}) >= MAX_PRODUCTOS_POR_USUARIO:
+            error = f"Alcanzaste el máximo de {MAX_PRODUCTOS_POR_USUARIO} productos publicados."
+        if error:
+            flash(error, "error")
+            return render_template("producto_form.html", categorias_tienda=categorias, form=datos_form), 400
+        ahora = datetime.utcnow()
+        resultado = productos_tienda.insert_one({
+            **datos,
+            "activo": True,
+            "reservadas": 0,
+            "vendedor_id": str(usuario["_id"]),
+            "vendedor_nombre": usuario.get("nombre", ""),
+            "creado_en": ahora,
+            "actualizado": ahora,
+        })
+        flash("Producto publicado. Su código QR ya está disponible.", "success")
+        nuevo_id = str(resultado.inserted_id)
+        return redirect(url_for("tienda", nuevo=nuevo_id) + f"#producto-{nuevo_id}")
+    return render_template("producto_form.html", categorias_tienda=categorias, form=datos_form)
+
+
+@app.route("/tienda/<producto_id>/editar", methods=["GET", "POST"])
+@login_requerido
+def editar_producto(producto_id):
+    _usuario, producto = producto_gestionable_o_error(producto_id)
+    liberar_reservas_vencidas()
+    producto = productos_tienda.find_one({"_id": producto["_id"]})  # datos al día tras liberar reservas
+    reservadas = max(0, int(producto.get("reservadas", 0)))
+    categorias = list(dict.fromkeys(
+        CATEGORIAS_TIENDA + [c for c in productos_tienda.distinct("categoria", {"activo": True}) if c]
+    ))
+    if request.method == "POST":
+        datos, error = leer_datos_producto(request.form, stock_minimo=0)
+        if not error and datos["stock"] < reservadas:
+            error = f"Ahora mismo hay {reservadas} unidad(es) reservada(s); no puedes dejar menos unidades que esas."
+        if error:
+            flash(error, "error")
+            return render_template("producto_form.html", categorias_tienda=categorias, form=request.form,
+                                   modo="editar", producto=producto, reservadas=reservadas), 400
+        productos_tienda.update_one(
+            {"_id": producto["_id"], "activo": True},
+            {"$set": {**datos, "actualizado": datetime.utcnow()}}
+        )
+        flash("Producto actualizado. Su QR sigue siendo el mismo y la ficha ya muestra los datos nuevos.", "success")
+        return redirect(url_for("tienda") + f"#producto-{producto['_id']}")
+    form = {
+        "nombre": producto.get("nombre", ""),
+        "descripcion": producto.get("descripcion", ""),
+        "categoria": producto.get("categoria", ""),
+        "precio": "%.2f" % float(producto.get("precio", 0)),
+        "stock": producto.get("stock", 0),
+    }
+    return render_template("producto_form.html", categorias_tienda=categorias, form=form,
+                           modo="editar", producto=producto, reservadas=reservadas)
+
+
+@app.route("/tienda/<producto_id>/eliminar", methods=["POST"])
+@login_requerido
+def eliminar_producto(producto_id):
+    _usuario, producto = producto_gestionable_o_error(producto_id)
+    ahora = datetime.utcnow()
+    # Se cancelan las reservas activas para que nadie pueda confirmar la compra de un producto eliminado.
+    reservas.update_many(
+        {"recurso_id": producto["_id"], "estado": "activa"},
+        {"$set": {"estado": "cancelada", "finalizada_en": ahora}}
+    )
+    # El producto se oculta (activo=False) en lugar de borrar el documento, para conservar el historial
+    # de compras. Desaparece de la tienda y del carrito, y su código QR deja de abrir la ficha.
+    productos_tienda.update_one(
+        {"_id": producto["_id"]},
+        {"$set": {"activo": False, "reservadas": 0, "eliminado_en": ahora, "actualizado": ahora}}
+    )
+    flash(f"Producto «{producto.get('nombre', '')}» eliminado. Su código QR ya no funciona.", "success")
+    return redirect(url_for("tienda"))
 
 
 @app.route("/reservas/crear/<id>", methods=["POST"])
@@ -1422,7 +1675,7 @@ def ver_notificaciones():
 def api_notificaciones():
     uid = str(usuario_actual()["_id"])
     lista = list(notificaciones.find({"receptor_id": uid, "leida": False}).sort("fecha", DESCENDING).limit(8))
-    return jsonify({"pendientes": notificaciones.count_documents({"receptor_id": uid, "leida": False}), "items": [{"titulo": n.get("titulo"), "texto": n.get("texto"), "enlace": n.get("enlace"), "fecha": n.get("fecha").isoformat() if n.get("fecha") else ""} for n in lista]})
+    return jsonify({"pendientes": notificaciones.count_documents({"receptor_id": uid, "leida": False}), "items": [{"titulo": n.get("titulo"), "texto": n.get("texto"), "enlace": n.get("enlace"), "fecha": iso_utc(n.get("fecha"))} for n in lista]})
 
 
 @app.route("/publicaciones/<post_id>/guardar", methods=["POST"])
@@ -1567,7 +1820,7 @@ def api_presencia(usuario_id):
         abort(403)
     privacidad_visible = persona.get("preferencias", {}).get("mostrar_estado_online", True) is not False
     ultima = persona.get("ultima_conexion") if privacidad_visible else None
-    return jsonify(en_linea=usuario_en_linea(persona), visible=privacidad_visible, ultima_conexion=ultima.isoformat() if ultima else None)
+    return jsonify(en_linea=usuario_en_linea(persona), visible=privacidad_visible, ultima_conexion=iso_utc(ultima) if ultima else None)
 
 
 @app.route("/api/mensajes/<amigo_id>", methods=["GET", "POST"])
@@ -1609,7 +1862,7 @@ def api_chat(amigo_id):
         resultado = chats.insert_one(nuevo)
         crear_notificacion(amigo_id, "mensaje", "Nuevo mensaje", f"{usuario.get('nombre', 'Un jugador')} te envió un mensaje.", url_for("conversacion", amigo_id=str(usuario["_id"])), str(usuario["_id"]))
         nuevo["id"] = str(resultado.inserted_id)
-        nuevo["fecha"] = nuevo["fecha"].isoformat()
+        nuevo["fecha"] = iso_utc(nuevo["fecha"])
         nuevo["reply_to"] = cita
         return jsonify(ok=True, mensaje=nuevo), 201
 
@@ -1621,7 +1874,7 @@ def api_chat(amigo_id):
     chats.update_many({"conversacion": clave, "receptor": str(usuario["_id"]), "leido": False}, {"$set": {"leido": True}})
     serializados = []
     for m in lista:
-        serializados.append({"id": str(m["_id"]), "emisor": m.get("emisor"), "contenido": m.get("contenido", ""), "adjunto": m.get("adjunto"), "reply_to": m.get("reply_to"), "fecha": m.get("fecha").isoformat() if m.get("fecha") else ""})
+        serializados.append({"id": str(m["_id"]), "emisor": m.get("emisor"), "contenido": m.get("contenido", ""), "adjunto": m.get("adjunto"), "reply_to": m.get("reply_to"), "fecha": iso_utc(m.get("fecha"))})
     return jsonify(mensajes=serializados)
 
 
