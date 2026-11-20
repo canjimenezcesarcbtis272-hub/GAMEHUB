@@ -544,6 +544,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const bubble = document.createElement("article");
         bubble.className = `chat-bubble ${mensaje.emisor === myId ? "mine" : "theirs"}`;
         bubble.dataset.messageId = mensaje.id;
+        bubble.dataset.senderId = mensaje.emisor || "";
         if (mensaje.reply_to) {
             const cita = document.createElement("div");
             cita.className = "gh-quoted-message";
@@ -578,6 +579,14 @@ document.addEventListener("DOMContentLoaded", () => {
         const replyButton = document.createElement("button");
         replyButton.type = "button"; replyButton.className = "gh-reply-button"; replyButton.dataset.replyMessage = mensaje.id; replyButton.dataset.replyAuthor = mensaje.emisor === myId ? "Tú" : "Jugador"; replyButton.textContent = "Responder";
         time.append(" ", replyButton);
+        if (mensaje.emisor === myId) {
+            const estado = document.createElement("span");
+            estado.className = "gh-message-status";
+            estado.dataset.messageStatus = mensaje.id;
+            estado.textContent = mensaje.estado === "leido" ? "✓✓" : mensaje.estado === "entregado" ? "✓✓" : "◷";
+            if (mensaje.estado === "leido") estado.classList.add("is-read");
+            time.append(" ", estado);
+        }
         bubble.appendChild(time);
         history.appendChild(bubble);
         history.scrollTop = history.scrollHeight;
@@ -591,6 +600,12 @@ document.addEventListener("DOMContentLoaded", () => {
             if (!response.ok) return;
             const data = await response.json();
             (data.mensajes || []).forEach(dibujarMensaje);
+            (data.estados || []).forEach((item) => {
+                const marca = history?.querySelector(`[data-message-status="${item.id}"]`);
+                if (!marca) return;
+                marca.textContent = item.estado === "leido" || item.estado === "entregado" ? "✓✓" : "◷";
+                marca.classList.toggle("is-read", item.estado === "leido");
+            });
         } catch (_) { /* La consulta vuelve a intentarse automáticamente. */ }
     };
     history?.scrollTo({ top: history.scrollHeight });
@@ -608,6 +623,8 @@ document.addEventListener("DOMContentLoaded", () => {
             if (!response.ok || !result.ok) throw new Error(result.message || "No se pudo enviar el mensaje.");
             dibujarMensaje(result.mensaje);
             compose.reset();
+            if (replyId) replyId.value = "";
+            if (replyPreview) replyPreview.hidden = true;
         } catch (error) {
             if (recordStatus) recordStatus.textContent = error.message;
         } finally { if (submit) submit.disabled = false; }
@@ -853,4 +870,49 @@ document.addEventListener("DOMContentLoaded", () => {
     boton?.addEventListener("click", () => window.location.reload());
     consultar();
     window.setInterval(consultar, 15000);
+});
+
+
+// Reproduce el siguiente audio consecutivo de la misma persona, sin saltar al otro participante.
+document.addEventListener("ended", (event) => {
+    const audioActual = event.target;
+    if (!(audioActual instanceof HTMLAudioElement)) return;
+    const burbujaActual = audioActual.closest(".chat-bubble");
+    if (!burbujaActual) return;
+    const autor = burbujaActual.dataset.senderId;
+    let siguiente = burbujaActual.nextElementSibling;
+    while (siguiente) {
+        if (siguiente.classList?.contains("chat-bubble")) {
+            if (siguiente.dataset.senderId !== autor) return;
+            const audioSiguiente = siguiente.querySelector("audio");
+            if (audioSiguiente) {
+                audioSiguiente.play().catch(() => {});
+                return;
+            }
+        }
+        siguiente = siguiente.nextElementSibling;
+    }
+}, true);
+
+// Oculta la barra superior al desplazarse hacia abajo y la muestra al subir.
+document.addEventListener("DOMContentLoaded", () => {
+    const barra = document.querySelector(".gh-topbar");
+    if (!barra) return;
+    let ultimaPosicion = window.scrollY;
+    let programado = false;
+    window.addEventListener("scroll", () => {
+        if (programado) return;
+        programado = true;
+        window.requestAnimationFrame(() => {
+            const actual = window.scrollY;
+            const diferencia = actual - ultimaPosicion;
+            if (actual < 40 || diferencia < -5) {
+                document.body.classList.remove("gh-topbar-hidden");
+            } else if (diferencia > 7 && actual > 100) {
+                document.body.classList.add("gh-topbar-hidden");
+            }
+            ultimaPosicion = Math.max(0, actual);
+            programado = false;
+        });
+    }, { passive: true });
 });

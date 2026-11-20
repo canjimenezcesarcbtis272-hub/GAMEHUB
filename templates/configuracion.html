@@ -67,6 +67,7 @@
     <div class="gh-settings-divider"></div>
     <h3>Privacidad y actividad</h3>
     <label class="gh-setting-check"><input type="checkbox" name="mostrar_estado_online" {% if preferencias.get('mostrar_estado_online', true) %}checked{% endif %}><span><strong>Mostrar mi estado en línea</strong><small>Permite que tus amigos vean si estás disponible.</small></span></label>
+    <label class="gh-setting-check"><input type="checkbox" name="confirmaciones_lectura" {% if preferencias.get('confirmaciones_lectura', true) %}checked{% endif %}><span><strong>Confirmaciones de lectura</strong><small>Permite que tus amigos vean las dos marcas azules cuando leas sus mensajes privados.</small></span></label>
     <div class="gh-settings-divider"></div>
     <h3>Música ambiental</h3>
     <label class="gh-setting-check"><input type="checkbox" name="musica_activa" {% if preferencias.get('musica_activa') %}checked{% endif %} {% if not preferencias.get('musica') %}disabled{% endif %}><span><strong>Activar música al entrar</strong><small>El navegador puede solicitar una interacción antes de reproducir audio.</small></span></label>

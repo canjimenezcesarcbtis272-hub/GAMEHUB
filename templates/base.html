@@ -69,6 +69,7 @@
           <a href="{{ url_for('logros') }}" title="Logros"><span class="gh-nav-icon">◇</span><span class="gh-nav-label">Logros</span></a>
           <a href="{{ url_for('tienda') }}" title="Tienda"><span class="gh-nav-icon">▣</span><span class="gh-nav-label">Tienda</span></a>
           <a href="{{ url_for('carrito') }}" title="Carrito"><span class="gh-nav-icon">🛒</span><span class="gh-nav-label">Carrito</span></a>
+          {% if usuario %}<a href="{{ url_for('mis_compras') }}" title="Mis compras"><span class="gh-nav-icon">▣</span><span class="gh-nav-label">Mis compras</span></a>{% endif %}
         </nav>
         <div class="gh-sidebar-divider"></div>
         <div class="gh-sidebar-heading">CUENTA</div>

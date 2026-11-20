@@ -1145,6 +1145,45 @@ def confirmar_reserva(id):
     return redirect(url_for("tienda"))
 
 
+@app.route("/compras")
+@login_requerido
+def mis_compras():
+    # Cada compra se guarda como un registro independiente para conservar su historial.
+    lista_compras = list(compras.find(
+        {"usuario_id": session["usuario_id"]}
+    ).sort("creada_en", -1).limit(100))
+    return render_template("mis_compras.html", compras=lista_compras)
+
+
+@app.route("/compras/cancelar/<compra_id>", methods=["POST"])
+@login_requerido
+def cancelar_compra(compra_id):
+    if not ObjectId.is_valid(compra_id):
+        abort(404)
+
+    ahora = datetime.utcnow()
+    compra = compras.find_one_and_update(
+        {
+            "_id": ObjectId(compra_id),
+            "usuario_id": session["usuario_id"],
+            "estado": {"$in": ["activa", "confirmada"]}
+        },
+        {"$set": {"estado": "cancelada", "cancelada_en": ahora}},
+        return_document=False
+    )
+    if not compra:
+        flash("Esta compra ya fue cancelada o no se puede cancelar.", "error")
+        return redirect(url_for("mis_compras"))
+
+    # Al cancelar una compra de demostración, la unidad vuelve al inventario.
+    productos_tienda.update_one(
+        {"_id": compra.get("producto_id")},
+        {"$inc": {"stock": int(compra.get("cantidad", 1))}}
+    )
+    flash("Compra cancelada. El producto volvió al inventario disponible.", "success")
+    return redirect(url_for("mis_compras"))
+
+
 @app.route("/carrito")
 @login_requerido
 def carrito():
@@ -1213,10 +1252,43 @@ def confirmar_compra():
     if not usuario.get("carrito"):
         flash("Tu carrito está vacío.", "error")
         return redirect(url_for("carrito"))
-    # Es una confirmación de prueba; no procesa pagos reales.
+    # La tienda es una demostración: registra la compra, pero no procesa pagos.
+    ahora = datetime.utcnow()
+    elementos = []
+    inventario_actualizado = []
+    for item in usuario.get("carrito", []):
+        producto_id = item.get("producto_id", "")
+        if not ObjectId.is_valid(producto_id):
+            continue
+        cantidad = max(1, min(int(item.get("cantidad", 1)), 99))
+        producto = productos_tienda.find_one_and_update(
+            {"_id": ObjectId(producto_id), "activo": True, "stock": {"$gte": cantidad}},
+            {"$inc": {"stock": -cantidad}},
+            return_document=True
+        )
+        if not producto:
+            # Si un producto falla, se revierte el inventario descontado de los anteriores.
+            for id_producto, unidades in inventario_actualizado:
+                productos_tienda.update_one({"_id": id_producto}, {"$inc": {"stock": unidades}})
+            flash("No hay suficiente inventario para completar tu compra. Revisa el carrito.", "error")
+            return redirect(url_for("carrito"))
+        inventario_actualizado.append((producto["_id"], cantidad))
+        elementos.append({
+            "usuario_id": str(usuario["_id"]),
+            "producto_id": producto["_id"],
+            "producto_nombre": producto.get("nombre", "Producto"),
+            "cantidad": cantidad,
+            "precio": producto.get("precio", 0),
+            "tipo": "compra_demo",
+            "estado": "activa",
+            "creada_en": ahora
+        })
+
+    if elementos:
+        compras.insert_many(elementos)
     usuarios.update_one({"_id": usuario["_id"]}, {"$set": {"carrito": []}})
-    flash("Compra de demostración completada. No se realizó ningún cobro.", "success")
-    return redirect(url_for("tienda"))
+    flash("Compra de demostración completada. No se realizó ningún cobro. Puedes consultarla o cancelarla en Mis compras.", "success")
+    return redirect(url_for("mis_compras"))
 
 
 # Perfil editable y preferencias de privacidad
@@ -1393,7 +1465,8 @@ def configuracion():
                 "preferencias.efectos.ripple": request.form.get("ripple") == "on",
                 "preferencias.efectos.cursor": request.form.get("cursor_gamer") == "on",
                 "preferencias.musica_activa": request.form.get("musica_activa") == "on",
-                "preferencias.mostrar_estado_online": request.form.get("mostrar_estado_online") == "on"
+                "preferencias.mostrar_estado_online": request.form.get("mostrar_estado_online") == "on",
+                "preferencias.confirmaciones_lectura": request.form.get("confirmaciones_lectura") == "on"
             }
             volumen = request.form.get("volumen_musica", "35")
             cambios["preferencias.volumen_musica"] = max(0, min(int(volumen), 100)) if volumen.isdigit() else 35
@@ -1844,12 +1917,8 @@ def api_chat(amigo_id):
             except ValueError as error:
                 return jsonify(ok=False, message=str(error)), 400
             if request.form.get("nota_voz") == "si" and adjunto and adjunto.get("tipo") == "video/webm":
-                # La grabación WEBM de MediaRecorder contiene audio, no video.
-                # También se corrige el MIME dentro del Base64 para que el navegador lo reproduzca.
                 adjunto["tipo"] = "audio/webm"
-                adjunto["datos"] = adjunto["datos"].replace(
-                    "data:video/webm;base64,", "data:audio/webm;base64,", 1
-                )
+                adjunto["datos"] = adjunto["datos"].replace("data:video/webm;base64,", "data:audio/webm;base64,", 1)
         if not texto and not adjunto:
             return jsonify(ok=False, message="Escribe un mensaje o adjunta un archivo."), 400
         respuesta_a = request.form.get("responder_a", "")
@@ -1858,24 +1927,60 @@ def api_chat(amigo_id):
             original = chats.find_one({"_id": ObjectId(respuesta_a), "conversacion": clave})
             if original:
                 cita = {"id": respuesta_a, "autor": "Tú" if original.get("emisor") == str(usuario["_id"]) else amigo.get("nombre", "Jugador"), "contenido": (original.get("contenido") or original.get("adjunto", {}).get("nombre", "Archivo adjunto"))[:180]}
-        nuevo = {"conversacion": clave, "emisor": str(usuario["_id"]), "receptor": amigo_id, "contenido": texto, "adjunto": adjunto, "reply_to": cita, "fecha": datetime.utcnow(), "leido": False}
+        nuevo = {
+            "conversacion": clave, "emisor": str(usuario["_id"]), "receptor": amigo_id,
+            "contenido": texto, "adjunto": adjunto, "reply_to": cita,
+            "fecha": datetime.utcnow(), "leido": False, "entregado": False
+        }
         resultado = chats.insert_one(nuevo)
         crear_notificacion(amigo_id, "mensaje", "Nuevo mensaje", f"{usuario.get('nombre', 'Un jugador')} te envió un mensaje.", url_for("conversacion", amigo_id=str(usuario["_id"])), str(usuario["_id"]))
         nuevo["id"] = str(resultado.inserted_id)
         nuevo["fecha"] = iso_utc(nuevo["fecha"])
         nuevo["reply_to"] = cita
+        nuevo["estado"] = "pendiente"
         return jsonify(ok=True, mensaje=nuevo), 201
+
+    # Al consultar la conversación, los mensajes entrantes se entregan y se marcan como leídos.
+    preferencias = usuario.get("preferencias", {})
+    mostrar_lectura = preferencias.get("confirmaciones_lectura", True) is not False
+    chats.update_many(
+        {"conversacion": clave, "receptor": str(usuario["_id"]), "entregado": {"$ne": True}},
+        {"$set": {"entregado": True}}
+    )
+    chats.update_many(
+        {"conversacion": clave, "receptor": str(usuario["_id"]), "leido": False},
+        {"$set": {"leido": True, "lectura_visible": mostrar_lectura}}
+    )
+    # Al estar dentro de esta conversación, se limpian solo sus avisos de mensajes.
+    notificaciones.update_many(
+        {"receptor_id": str(usuario["_id"]), "tipo": "mensaje", "emisor_id": amigo_id, "leida": False},
+        {"$set": {"leida": True}}
+    )
 
     after = request.args.get("after", "")
     consulta = {"conversacion": clave}
     if after and ObjectId.is_valid(after):
         consulta["_id"] = {"$gt": ObjectId(after)}
     lista = list(chats.find(consulta).sort("_id", 1).limit(100))
-    chats.update_many({"conversacion": clave, "receptor": str(usuario["_id"]), "leido": False}, {"$set": {"leido": True}})
     serializados = []
     for m in lista:
-        serializados.append({"id": str(m["_id"]), "emisor": m.get("emisor"), "contenido": m.get("contenido", ""), "adjunto": m.get("adjunto"), "reply_to": m.get("reply_to"), "fecha": iso_utc(m.get("fecha"))})
-    return jsonify(mensajes=serializados)
+        estado = "pendiente"
+        if m.get("entregado") or m.get("leido"):
+            estado = "leido" if m.get("leido") and m.get("lectura_visible", True) else "entregado"
+        serializados.append({
+            "id": str(m["_id"]), "emisor": m.get("emisor"),
+            "contenido": m.get("contenido", ""), "adjunto": m.get("adjunto"),
+            "reply_to": m.get("reply_to"), "fecha": iso_utc(m.get("fecha")),
+            "estado": estado
+        })
+    # También devuelve cambios de estado de mensajes enviados anteriormente.
+    estados = []
+    for m in chats.find({"conversacion": clave, "emisor": str(usuario["_id"])}).sort("_id", -1).limit(100):
+        estado = "pendiente"
+        if m.get("entregado") or m.get("leido"):
+            estado = "leido" if m.get("leido") and m.get("lectura_visible", True) else "entregado"
+        estados.append({"id": str(m["_id"]), "estado": estado})
+    return jsonify(mensajes=serializados, estados=estados)
 
 
 @app.route("/api/mensajes/<amigo_id>/fondo", methods=["POST"])

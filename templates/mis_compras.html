@@ -1,0 +1,49 @@
+{% extends 'base.html' %}
+{% block title %}GAMEHUB | Mis compras{% endblock %}
+{% block content %}
+<section class="page-intro">
+  <div class="eyebrow">TU ACTIVIDAD EN LA TIENDA</div>
+  <h1>Mis <span>compras</span></h1>
+  <p>Consulta los productos que has comprado y administra tus compras de demostración.</p>
+  <p><strong>¿Te arrepentiste de tu compra?</strong> Puedes cancelarla desde aquí.</p>
+</section>
+
+<section class="panel gh-purchases-panel">
+  {% if compras %}
+    <div class="gh-purchases-list">
+      {% for compra in compras %}
+        <article class="gh-purchase-card">
+          <div class="gh-purchase-info">
+            <div class="gh-purchase-icon">🛍️</div>
+            <div>
+              <h2>{{ compra.producto_nombre }}</h2>
+              <p class="muted">Cantidad: {{ compra.cantidad }} · ${{ '%.2f'|format(compra.precio|float) }} MXN por unidad</p>
+              <p class="muted">Total: ${{ '%.2f'|format((compra.precio|float) * (compra.cantidad|int)) }} MXN</p>
+              <small class="muted">Compra: <time class="gh-fecha" datetime="{{ compra.creada_en.isoformat() if compra.creada_en else '' }}"></time></small>
+            </div>
+          </div>
+          <div class="gh-purchase-actions">
+            {% if compra.estado == 'cancelada' %}
+              <span class="status">Compra cancelada</span>
+              {% if compra.cancelada_en %}<small class="muted">Cancelada: <time class="gh-fecha" datetime="{{ compra.cancelada_en.isoformat() }}"></time></small>{% endif %}
+            {% else %}
+              <span class="status success">Compra activa</span>
+              <form method="post" action="{{ url_for('cancelar_compra', compra_id=compra._id) }}" data-confirm="¿Seguro que deseas cancelar esta compra? El producto volverá al inventario.">
+                <button class="button danger" type="submit">Cancelar compra</button>
+              </form>
+            {% endif %}
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+    <p class="muted gh-purchase-note">GAMEHUB registra compras de demostración. No se realizan cobros reales ni reembolsos bancarios.</p>
+  {% else %}
+    <div class="empty-state">
+      <div class="message-icon">🛍️</div>
+      <h2>Aún no tienes compras</h2>
+      <p>Cuando confirmes una compra o una reserva, aparecerá aquí.</p>
+      <a class="button primary" href="{{ url_for('tienda') }}">Ir a la tienda</a>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

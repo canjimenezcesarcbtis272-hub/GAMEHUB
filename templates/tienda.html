@@ -7,6 +7,7 @@
   <p>Reserva un producto por 5 minutos para completar tu compra de demostración. Cada producto tiene un código QR que abre su ficha.</p>
   <div class="form-buttons" style="margin-top:18px;">
     {% if usuario %}
+      <a class="button secondary" href="{{ url_for('mis_compras') }}">Mis compras</a>
       <a class="button primary" href="{{ url_for('nuevo_producto') }}">＋ Publicar producto</a>
     {% else %}
       <a class="button secondary" href="{{ url_for('login') }}">Inicia sesión para publicar un producto</a>

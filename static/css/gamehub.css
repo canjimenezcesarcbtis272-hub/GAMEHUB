@@ -371,3 +371,49 @@ input[type="file"]::file-selector-button:hover{border-color:var(--cyan);backgrou
 .product-actions{margin:12px 0 0;margin-left:0}
 .ficha-card .form-buttons form{margin:0}
 time.gh-fecha{white-space:nowrap}
+
+
+/* Historial de compras */
+.gh-purchases-panel { padding: clamp(16px, 3vw, 28px); }
+.gh-purchases-list { display: grid; gap: 14px; }
+.gh-purchase-card { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 18px; border: 1px solid var(--line, rgba(255,255,255,.12)); border-radius: 16px; background: rgba(255,255,255,.025); }
+.gh-purchase-info { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.gh-purchase-info h2 { margin: 0 0 6px; font-size: 1.05rem; }
+.gh-purchase-info p { margin: 3px 0; }
+.gh-purchase-icon { display: grid; place-items: center; flex: 0 0 48px; width: 48px; height: 48px; border-radius: 14px; background: rgba(0,210,255,.1); font-size: 1.4rem; }
+.gh-purchase-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 9px; }
+.gh-purchase-note { margin: 18px 0 0; }
+@media (max-width: 640px) {
+  .gh-purchase-card { align-items: stretch; flex-direction: column; }
+  .gh-purchase-actions { align-items: stretch; }
+  .gh-purchase-actions form, .gh-purchase-actions .button { width: 100%; }
+}
+
+/* La barra superior se oculta al bajar y reaparece al subir. */
+.gh-topbar { transition: transform .24s ease, opacity .24s ease; will-change: transform; }
+body.gh-topbar-hidden .gh-topbar { transform: translateY(-110%); opacity: 0; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .gh-topbar { transition: none; }
+}
+
+/* Conversación amplia y reproductores contenidos en sus burbujas. */
+.gh-chat-panel { width: 100%; max-width: none; min-height: calc(100vh - 150px); display: flex; flex-direction: column; }
+.gh-chat-panel .chat-history { flex: 1 1 auto; min-height: 360px; max-height: none; height: auto; overflow-y: auto; }
+.gh-chat-panel .chat-bubble { min-width: 0; max-width: min(78%, 680px); overflow-wrap: anywhere; }
+.gh-chat-panel .chat-bubble audio { display: block; width: min(100%, 290px); max-width: 100%; height: 42px; }
+.gh-chat-panel .chat-bubble video, .gh-chat-panel .chat-bubble img { max-width: 100%; }
+.gh-chat-panel .chat-header { position: sticky; top: 0; z-index: 5; }
+.gh-chat-compose { flex: 0 0 auto; }
+@media (max-width: 760px) {
+  .gh-chat-panel { min-height: calc(100dvh - 105px); margin: 0 -10px; width: calc(100% + 20px); border-radius: 0; }
+  .gh-chat-panel .chat-history { min-height: 45dvh; max-height: none; }
+  .gh-chat-panel .chat-bubble { max-width: 88%; }
+  .gh-chat-panel .chat-bubble audio { width: min(68vw, 260px); }
+}
+
+.gh-chat-profile-link { display: inline-flex; flex: 0 0 auto; }
+.gh-chat-profile-link img { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; }
+.chat-person a { color: inherit; text-decoration: none; }
+
+.gh-message-status { display: inline-block; margin-left: 3px; color: var(--muted); font-size: .78rem; letter-spacing: -2px; }
+.gh-message-status.is-read { color: #36a8ff; }
