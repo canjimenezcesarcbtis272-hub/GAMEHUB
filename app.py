@@ -782,6 +782,9 @@ def reservas_visitante_actuales():
         # (ni de la zona horaria) de la computadora o del teléfono del visitante.
         faltan = (reserva["vence_en"] - ahora).total_seconds()
         reserva["segundos_restantes"] = max(1, math.ceil(faltan))
+        asegurar_codigo_reserva(reserva)
+        reserva["enlace_publico"] = enlace_publico_reserva(reserva["codigo"])
+        reserva["enlace_qr"] = enlace_qr(reserva["enlace_publico"], 220)
     return activas
 
 
@@ -800,6 +803,28 @@ def enlace_publico_producto(producto_id):
     if base_configurada:
         return f"{base_configurada}{ruta}"
     return url_for("ficha_producto", producto_id=str(producto_id), _external=True)
+
+
+def asegurar_codigo_reserva(reserva):
+    # Las reservas creadas antes de esta función no tienen código; se les asigna uno al verlas.
+    if not reserva.get("codigo"):
+        reserva["codigo"] = secrets.token_urlsafe(12)
+        reservas.update_one(
+            {"_id": reserva["_id"], "codigo": {"$exists": False}},
+            {"$set": {"codigo": reserva["codigo"]}}
+        )
+        # Si otra petición se adelantó, se usa el código que quedó guardado.
+        guardada = reservas.find_one({"_id": reserva["_id"]}, {"codigo": 1})
+        reserva["codigo"] = guardada["codigo"]
+    return reserva["codigo"]
+
+
+def enlace_publico_reserva(codigo):
+    ruta = url_for("ver_reserva", codigo=codigo)
+    base_configurada = os.environ.get("APP_BASE_URL", "").strip().rstrip("/")
+    if base_configurada:
+        return f"{base_configurada}{ruta}"
+    return url_for("ver_reserva", codigo=codigo, _external=True)
 
 
 def enlace_qr(destino, tamano=260):
@@ -892,6 +917,52 @@ def ficha_producto(producto_id):
         enlace_publico=enlace,
         enlace_qr=enlace_qr(enlace, 220),
         puede_gestionar=puede_gestionar_producto(usuario_actual(), producto),
+    )
+
+
+@app.route("/reserva/<codigo>")
+def ver_reserva(codigo):
+    # Página pública a la que lleva el QR de una reserva. Se entra con el código secreto de la reserva
+    # (no con el _id), así nadie puede adivinar reservas ajenas. Siempre lee MongoDB.
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", codigo):
+        abort(404)
+    liberar_reservas_vencidas()
+    reserva = reservas.find_one({"codigo": codigo})
+    if not reserva:
+        abort(404)
+    producto = productos_tienda.find_one({"_id": reserva.get("recurso_id")}) or {}
+    titular = None
+    if reserva.get("usuario_id") and ObjectId.is_valid(reserva["usuario_id"]):
+        titular = usuarios.find_one({"_id": ObjectId(reserva["usuario_id"])}, {"nombre": 1})
+    cantidad = max(1, int(reserva.get("cantidad", 1)))
+    precio = float(producto.get("precio", 0) or 0)
+    estado = reserva.get("estado", "activa")
+    etiquetas = {
+        "activa": "Reserva activa",
+        "confirmada": "Reserva confirmada",
+        "vencida": "Reserva vencida",
+        "cancelada": "Reserva cancelada",
+    }
+    segundos = 0
+    if estado == "activa" and reserva.get("vence_en"):
+        segundos = max(0, math.ceil((reserva["vence_en"] - datetime.utcnow()).total_seconds()))
+    enlace = enlace_publico_reserva(codigo)
+    return render_template(
+        "reserva_qr.html",
+        reserva=reserva,
+        estado=estado,
+        estado_texto=etiquetas.get(estado, estado.capitalize()),
+        producto=producto,
+        producto_nombre=reserva.get("producto_nombre") or producto.get("nombre", "Producto"),
+        categoria=producto.get("categoria", ""),
+        precio=precio,
+        cantidad=cantidad,
+        total=precio * cantidad,
+        titular_nombre=(titular or {}).get("nombre", "Usuario de GAMEHUB"),
+        segundos_restantes=segundos,
+        folio=str(reserva["_id"])[-8:].upper(),
+        enlace_publico=enlace,
+        enlace_qr=enlace_qr(enlace, 220),
     )
 
 
@@ -1055,7 +1126,8 @@ def crear_reserva(id):
                     "estado": "activa",
                     "creada_en": ahora,
                     "vence_en": vence,
-                    "usuario_id": session.get("usuario_id")
+                    "usuario_id": session.get("usuario_id"),
+                    "codigo": secrets.token_urlsafe(12)  # va dentro del QR de la reserva
                 }, session=mongo_session)
     except PyMongoError:
         flash("No se pudo crear la reserva. Intenta nuevamente.", "error")
@@ -1133,7 +1205,9 @@ def confirmar_reserva(id):
                     "cantidad": 1,
                     "precio": producto["precio"],
                     "tipo": "compra_demo",
-                    "creada_en": ahora
+                    "creada_en": ahora,
+                    "reserva_codigo": reserva.get("codigo"),
+                    "reserva_id": reserva["_id"]
                 }, session=mongo_session)
     except ValueError:
         flash("No se pudo confirmar: el inventario cambió. Revisa la tienda.", "error")
@@ -1152,6 +1226,10 @@ def mis_compras():
     lista_compras = list(compras.find(
         {"usuario_id": session["usuario_id"]}
     ).sort("creada_en", -1).limit(100))
+    for compra in lista_compras:
+        if compra.get("reserva_codigo"):
+            compra["reserva_enlace"] = enlace_publico_reserva(compra["reserva_codigo"])
+            compra["reserva_qr"] = enlace_qr(compra["reserva_enlace"], 200)
     return render_template("mis_compras.html", compras=lista_compras)
 
 
@@ -1180,6 +1258,11 @@ def cancelar_compra(compra_id):
         {"_id": compra.get("producto_id")},
         {"$inc": {"stock": int(compra.get("cantidad", 1))}}
     )
+    if compra.get("reserva_id"):
+        reservas.update_one(
+            {"_id": compra["reserva_id"], "estado": "confirmada"},
+            {"$set": {"estado": "cancelada", "finalizada_en": ahora}}
+        )
     flash("Compra cancelada. El producto volvió al inventario disponible.", "success")
     return redirect(url_for("mis_compras"))
 

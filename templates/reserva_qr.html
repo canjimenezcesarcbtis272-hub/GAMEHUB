@@ -1,0 +1,67 @@
+{% extends 'base.html' %}
+{% block title %}GameHub | Reserva #{{ folio }}{% endblock %}
+{% block content %}
+<section class="form-page ficha-producto">
+  <a class="back-link" href="{{ url_for('tienda') }}">← Ir a la tienda</a>
+  <div class="eyebrow">DATOS DE LA RESERVA</div>
+
+  <div class="panel ficha-card">
+    <div class="ficha-head">
+      <span class="ficha-categoria">{{ categoria or 'Producto' }}</span>
+      <span class="status ficha-estado reserva-estado-{{ estado }}">{{ estado_texto }}</span>
+    </div>
+
+    <h1 class="ficha-titulo">{{ producto_nombre }}</h1>
+    <p class="price">${{ '%.2f'|format(total) }} MXN</p>
+
+    <div class="ficha-datos">
+      <div><small>Reservado por</small><p>{{ titular_nombre }}</p></div>
+      <div><small>Precio por unidad</small><p>${{ '%.2f'|format(precio) }} MXN</p></div>
+      <div><small>Cantidad</small><p>{{ cantidad }}</p></div>
+      <div><small>Total</small><p>${{ '%.2f'|format(total) }} MXN</p></div>
+      <div><small>Estado</small><p>{{ estado_texto }}</p></div>
+      {% if estado == 'activa' %}
+      <div><small>Tiempo restante</small><p><strong class="reservation-countdown-qr" data-segundos="{{ segundos_restantes }}">{{ segundos_restantes // 60 }}:{{ '%02d'|format(segundos_restantes % 60) }}</strong></p></div>
+      {% endif %}
+      {% if reserva.creada_en %}<div><small>Reservado el</small><p>{{ reserva.creada_en|fecha_local }}</p></div>{% endif %}
+      {% if reserva.vence_en and estado in ('activa', 'vencida') %}<div><small>{{ 'Vence el' if estado == 'activa' else 'Venció el' }}</small><p>{{ reserva.vence_en|fecha_local }}</p></div>{% endif %}
+      {% if reserva.confirmada_en %}<div><small>Confirmada el</small><p>{{ reserva.confirmada_en|fecha_local }}</p></div>{% endif %}
+      {% if reserva.finalizada_en and estado in ('cancelada', 'vencida') %}<div><small>Finalizó el</small><p>{{ reserva.finalizada_en|fecha_local }}</p></div>{% endif %}
+      <div><small>Folio</small><p>#{{ folio }}</p></div>
+    </div>
+
+    <p class="muted ficha-nota">Esta información se consultó en la base de datos al abrir esta página, por eso siempre está actualizada. Es una reserva de demostración; no se realiza ningún cobro.</p>
+
+    <div class="qr-box">
+      <img src="{{ enlace_qr }}" alt="Código QR de la reserva #{{ folio }}" width="220" height="220">
+      <p class="muted">QR de esta reserva</p>
+    </div>
+
+    <div class="form-buttons">
+      {% if producto and producto.get('_id') and producto.get('activo') %}
+      <a class="button primary" href="{{ url_for('ficha_producto', producto_id=producto._id) }}">Ver producto</a>
+      {% endif %}
+      <a class="button secondary" href="{{ url_for('tienda') }}">Ir a la tienda</a>
+    </div>
+  </div>
+</section>
+
+{% if estado == 'activa' and segundos_restantes > 0 %}
+<script>
+// El servidor manda los segundos restantes; aquí solo se cuenta hacia atrás.
+(function () {
+  const el = document.querySelector('.reservation-countdown-qr');
+  if (!el) return;
+  const total = parseInt(el.dataset.segundos, 10);
+  const inicio = performance.now();
+  function tick() {
+    const s = Math.max(0, Math.ceil(total - (performance.now() - inicio) / 1000));
+    el.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    if (s === 0) { el.textContent = 'Vencida: recarga la página'; clearInterval(t); }
+  }
+  tick();
+  const t = setInterval(tick, 1000);
+})();
+</script>
+{% endif %}
+{% endblock %}

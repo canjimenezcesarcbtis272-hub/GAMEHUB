@@ -33,6 +33,16 @@
               </form>
             {% endif %}
           </div>
+          {% if compra.reserva_qr %}
+          <details class="qr-details" style="flex-basis:100%;">
+            <summary>▦ Ver QR de la reserva</summary>
+            <div class="qr-box">
+              <img src="{{ compra.reserva_qr }}" alt="Código QR de la reserva de {{ compra.producto_nombre }}" width="200" height="200" loading="lazy">
+              <p class="muted">Escanéalo para ver los datos de la reserva.</p>
+              <div class="qr-actions"><a class="button tiny secondary" href="{{ compra.reserva_enlace }}" target="_blank" rel="noopener">Abrir reserva</a></div>
+            </div>
+          </details>
+          {% endif %}
         </article>
       {% endfor %}
     </div>

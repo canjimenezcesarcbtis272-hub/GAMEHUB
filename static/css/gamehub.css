@@ -417,3 +417,8 @@ body.gh-topbar-hidden .gh-topbar { transform: translateY(-110%); opacity: 0; poi
 
 .gh-message-status { display: inline-block; margin-left: 3px; color: var(--muted); font-size: .78rem; letter-spacing: -2px; }
 .gh-message-status.is-read { color: #36a8ff; }
+
+/* Estado de la reserva en su página pública (QR) */
+.ficha-estado.reserva-estado-confirmada{border-color:#3ddc9755;background:#3ddc9714;color:#3ddc97}
+.ficha-estado.reserva-estado-vencida,.ficha-estado.reserva-estado-cancelada{border-color:#ff647c55;background:#ff647c14;color:var(--red)}
+.gh-purchase-card{flex-wrap:wrap}

@@ -25,6 +25,17 @@
     <strong class="reservation-countdown" data-segundos="{{ reserva.segundos_restantes }}">{{ reserva.segundos_restantes // 60 }}:{{ '%02d'|format(reserva.segundos_restantes % 60) }} restantes</strong>
     <form method="post" action="{{ url_for('confirmar_reserva', id=reserva._id) }}"><button class="button primary" type="submit">Confirmar reserva</button></form>
     <form method="post" action="{{ url_for('cancelar_reserva', id=reserva._id) }}"><button class="button danger" type="submit">Cancelar</button></form>
+    <details class="qr-details" style="flex-basis:100%;">
+      <summary>▦ Ver QR de mi reserva</summary>
+      <div class="qr-box">
+        <img src="{{ reserva.enlace_qr }}" alt="Código QR de la reserva de {{ reserva.producto_nombre }}" width="220" height="220" loading="lazy">
+        <p class="muted">Escanéalo para ver los datos de tu reserva (producto, precio, estado y tiempo).</p>
+        <div class="qr-actions">
+          <a class="button tiny secondary" href="{{ reserva.enlace_publico }}" target="_blank" rel="noopener">Abrir reserva</a>
+          <button class="button tiny secondary copiar-enlace" type="button" data-enlace="{{ reserva.enlace_publico }}">Copiar enlace</button>
+        </div>
+      </div>
+    </details>
   </div>
   {% endfor %}
 </section>
