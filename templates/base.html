@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}GameHub{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/gamehub.css') }}">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#0b1020">
+  <script>if("serviceWorker" in navigator){navigator.serviceWorker.register("/sw.js");}</script>
 </head>
 {% set preferencias_globales = usuario.get('preferencias', {}) if usuario else {} %}
 {% set fondo_personalizado = preferencias_globales.get('fondo_personalizado') if usuario else none %}

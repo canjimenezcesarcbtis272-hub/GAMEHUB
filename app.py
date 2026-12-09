@@ -129,6 +129,10 @@ senales_llamada = base_datos["senales_llamada"]
 configuracion_sitio = base_datos["configuracion_sitio"]
 intentos_login = base_datos["intentos_login"]
 
+# SmartPass 360: capa agregada, no cambia las rutas existentes.
+from smartpass import init_smartpass
+init_smartpass(app, base_datos)
+
 ESTADOS = ["Disponible", "En desarrollo"]
 
 # Datos temporales para mostrar portadas y fichas de juegos.

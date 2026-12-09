@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tablero SmartPass · GAMEHUB</title>
+<style>body{font-family:system-ui;background:#0b1020;color:#fff;margin:0;padding:24px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px;max-width:900px;margin:auto}
+.card{background:#151b33;border-radius:16px;padding:20px;text-align:center}
+.num{font-size:40px;font-weight:800}table{width:100%;max-width:900px;margin:24px auto;border-collapse:collapse}
+td,th{padding:10px;border-bottom:1px solid #2a3358;text-align:left}</style></head>
+<body><h1 style="text-align:center">📊 Tablero SmartPass 360</h1>
+<div class="grid">
+<div class="card"><div class="num">{{ conteo.ACTIVO }}</div>ACTIVO</div>
+<div class="card"><div class="num">{{ conteo.UTILIZADO }}</div>UTILIZADO</div>
+<div class="card"><div class="num">{{ conteo.VENCIDO }}</div>VENCIDO</div>
+<div class="card"><div class="num">{{ conteo.CANCELADO }}</div>CANCELADO</div>
+<div class="card"><div class="num">{{ total_reservas }}</div>Reservas totales</div>
+<div class="card"><div class="num">{{ total_compras }}</div>Compras</div>
+</div>
+<table><tr><th>Folio</th><th>Producto</th><th>Estado</th><th>Creada</th></tr>
+{% for r in ultimas %}<tr><td>{{ r.folio }}</td><td>{{ r.producto_nombre }}</td>
+<td>{{ r.estado_sp }}</td><td>{{ r.creada_en }}</td></tr>{% endfor %}
+</table></body></html>
