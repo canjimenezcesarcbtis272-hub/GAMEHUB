@@ -1209,6 +1209,7 @@ def confirmar_reserva(id):
                     "cantidad": 1,
                     "precio": producto["precio"],
                     "tipo": "compra_demo",
+                    "estado": "confirmada",
                     "creada_en": ahora,
                     "reserva_codigo": reserva.get("codigo"),
                     "reserva_id": reserva["_id"]
@@ -1248,7 +1249,7 @@ def cancelar_compra(compra_id):
         {
             "_id": ObjectId(compra_id),
             "usuario_id": session["usuario_id"],
-            "estado": {"$in": ["activa", "confirmada"]}
+            "$or": [{"estado": {"$in": ["activa", "confirmada"]}}, {"estado": {"$exists": False}}]
         },
         {"$set": {"estado": "cancelada", "cancelada_en": ahora}},
         return_document=False
