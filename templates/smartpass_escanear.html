@@ -7,15 +7,19 @@
 input,button{width:100%;padding:14px;border-radius:10px;border:0;font-size:16px;margin-top:12px;box-sizing:border-box}
 button{background:#22d3ee;font-weight:700;cursor:pointer}
 #resultado{margin-top:16px;padding:14px;border-radius:10px;display:none}
-.ok{background:#14532d}.mal{background:#7f1d1d}</style></head>
+.ok{background:#14532d}.mal{background:#7f1d1d}
+a{color:#22d3ee}</style>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script></head>
 <body><div class="card">
 <h1>🎟️ Validar pase</h1>
 <p>Escanea el QR del pase o pega su código/enlace. El primer escaneo lo marca <b>UTILIZADO</b>; el segundo se rechaza.</p>
 <video id="cam" playsinline style="width:100%;border-radius:12px;display:none"></video>
+<canvas id="lienzo" hidden></canvas>
 <button id="btnCam" type="button">Usar cámara</button>
 <input id="codigo" placeholder="Código o enlace del pase">
 <button id="btnValidar" type="button">Validar</button>
 <div id="resultado"></div>
+<p><a href="/">← Volver a GAMEHUB</a> · <a href="/smartpass/tablero">Tablero</a></p>
 </div>
 <script>
 const res=document.getElementById('resultado');
@@ -27,14 +31,22 @@ async function validar(codigo){
 }
 document.getElementById('btnValidar').onclick=()=>validar(document.getElementById('codigo').value);
 document.getElementById('btnCam').onclick=async()=>{
-  if(!('BarcodeDetector' in window)){alert('Este navegador no soporta escaneo; pega el código.');return;}
-  const video=document.getElementById('cam');video.style.display='block';
-  const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
-  video.srcObject=stream;await video.play();
-  const det=new BarcodeDetector({formats:['qr_code']});
-  const loop=async()=>{const codes=await det.detect(video).catch(()=>[]);
-    if(codes.length){stream.getTracks().forEach(t=>t.stop());video.style.display='none';validar(codes[0].rawValue);return;}
-    requestAnimationFrame(loop);};
+  const video=document.getElementById('cam'),canvas=document.getElementById('lienzo');
+  let stream;
+  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});}
+  catch(e){alert('No se pudo abrir la cámara. Revisa el permiso del navegador.');return;}
+  video.style.display='block';video.srcObject=stream;await video.play();
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});
+  const loop=()=>{
+    if(video.readyState===video.HAVE_ENOUGH_DATA){
+      canvas.width=video.videoWidth;canvas.height=video.videoHeight;
+      ctx.drawImage(video,0,0);
+      const img=ctx.getImageData(0,0,canvas.width,canvas.height);
+      const code=window.jsQR?jsQR(img.data,img.width,img.height):null;
+      if(code){stream.getTracks().forEach(t=>t.stop());video.style.display='none';validar(code.data);return;}
+    }
+    requestAnimationFrame(loop);
+  };
   loop();
 };
 </script></body></html>
